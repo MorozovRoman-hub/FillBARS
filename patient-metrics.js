@@ -9,10 +9,9 @@
     const surfaces = `${grids}, ${historySelector}`;
     const badgeSelector = '[data-fillbars-patient-metrics]';
     const repeatSelector = '[data-fillbars-lab-repeat]';
-    const decorations = `${badgeSelector}, ${repeatSelector}, [data-fillbars-cec], [data-fillbars-metrics-tooltip]`;
+    const decorations = `${badgeSelector}, ${repeatSelector}, [data-fillbars-cec], [data-fillbars-epicrisis], [data-fillbars-metrics-tooltip]`;
     const repeaterId = /(?:^|\s)(?:rep|repeater)keyvalue(\d+)(?=\s|$)/;
     const cache = new Map();
-    const forms = new Map();
     const signatures = new WeakMap();
     const owners = new WeakMap();
     const kidney = globalThis.FillBARSKidney;
@@ -134,77 +133,7 @@
         return result;
     }
 
-    function nativeUrl(endpoint, form) {
-        // The native forms use the document base. D3 also exposes its own getform.php.
-        const url = new URL(endpoint, document.baseURI);
-        if (url.origin !== location.origin) throw new Error('Неподдерживаемый адрес БАРС');
-        url.searchParams.set('Form', form);
-        const native = globalThis.D3Api;
-        for (const [key, value] of Object.entries({
-            theme: globalThis.SYS_current_theme, cache: native?.SYS_CACHE_UID,
-            cache_enabled: native?.cache_enabled, session_cache: native?.session_cache
-        })) if (value != null) url.searchParams.set(key, value);
-        url.searchParams.set('modal', '1');
-        return url;
-    }
-
-    async function nativePost(url, params, signal) {
-        const response = await fetch(url, {
-            method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
-            headers: { Method: `POST ${url.pathname.split('/').at(-1)}${url.search} HTTP/1.1`,
-                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-            body: new URLSearchParams(params)
-        });
-        if (!response.ok) throw new Error('Запрос БАРС завершился с ошибкой');
-        return response;
-    }
-
-    async function formDataset(form, name, variables, signal) {
-        const key = `${form}:${name}`;
-        const url = nativeUrl('getform.php', form);
-        const runtimeKey = url.href;
-        const cached = forms.get(key);
-        if (cached?.runtimeKey === runtimeKey) return cached;
-        const response = await nativePost(url, {}, signal);
-        // Read the active deployment's bindings and form cache without mounting its UI.
-        const template = document.createElement('template');
-        template.innerHTML = await response.text();
-        const descriptors = [...template.content.querySelectorAll('[cmptype="sysinfo"] dataset')]
-            .filter(element => element.getAttribute('name') === name);
-        if (descriptors.length !== 1) throw new Error('Набор данных отсутствует в форме БАРС');
-        const descriptor = descriptors[0];
-        const bindings = [...descriptor.querySelectorAll('var[get][src]')];
-        const names = Object.fromEntries(Object.keys(variables).map(source => {
-            const matches = bindings.filter(binding => binding.getAttribute('src').toLowerCase() === source.toLowerCase());
-            const target = matches.length === 1 ? matches[0].getAttribute('get') : '';
-            if (!/^[a-z0-9_]+$/i.test(target)) throw new Error('БАРС не подтвердил привязку параметров');
-            return [source, target];
-        }));
-        if (new Set(Object.values(names)).size !== Object.keys(names).length) throw new Error('БАРС вернул неоднозначные привязки');
-        // Only cache the form definition, never identifiers from the first patient.
-        const metadata = { runtimeKey, formCache: response.headers.get('FormCache'), mode: descriptor.getAttribute('mode'),
-            bindings: names };
-        forms.set(key, metadata);
-        return metadata;
-    }
-
-    async function dataset(form, name, fields, variables, extras, signal) {
-        const metadata = await formDataset(form, name, variables, signal);
-        const url = nativeUrl('getdata.php', form);
-        url.searchParams.set('baseForm', form);
-        if (metadata.formCache) url.searchParams.set('FormCache', metadata.formCache);
-        const params = Object.fromEntries(Object.entries(variables).map(([source, value]) => [metadata.bindings[source], value]));
-        if (metadata.mode) params.mode = metadata.mode;
-        const response = await nativePost(url, { DataSet: name, ...params, ...extras }, signal);
-        const xml = new DOMParser().parseFromString(await response.text(), 'text/xml');
-        const root = xml.documentElement;
-        if (root.tagName !== 'DataSet' || root.getAttribute('name') !== name || root.querySelector('Error, ERROR_REQUEST')) {
-            throw new Error('БАРС вернул неизвестный ответ');
-        }
-        return [...root.children].filter(child => child.tagName === 'row').map(row =>
-            Object.fromEntries([...row.children].filter(cell => fields.includes(cell.tagName))
-                .map(cell => [cell.tagName, cell.textContent])));
-    }
+    const dataset = parsers.createDatasetReader();
 
     function resultTime(value) {
         const match = clean(value).match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/);
@@ -563,7 +492,7 @@
                 activeRequest.controller.abort();
             }
             cache.clear();
-            forms.clear();
+            dataset.clear();
             document.querySelectorAll(`${badgeSelector}, ${repeatSelector}`).forEach(badge => badge.remove());
         }
     } };

@@ -501,10 +501,10 @@ async function restoreBarsListScripts() {
     const settings = await chrome.storage.local.get(null);
     const registered = new Set((await chrome.scripting.getRegisteredContentScripts()).map(script => script.id));
     for (const [key, enabled] of Object.entries(settings)) {
-        const entry = /^fillbars-(patient-metrics|history-metrics|lab-repeat|cec-auto):(https?:\/\/[\w.\-]+\/\*)$/.exec(key);
+        const entry = /^fillbars-(patient-metrics|history-metrics|lab-repeat|cec-auto|epicrisis-enabled):(https?:\/\/[\w.\-]+\/\*)$/.exec(key);
         if (!entry || enabled !== true) continue;
         const [, feature, match] = entry;
-        const cec = feature === 'cec-auto';
+        const cec = feature === 'cec-auto' || feature === 'epicrisis-enabled';
         const id = `${cec ? 'cec' : 'patient-metrics'}-${Array.from(new TextEncoder().encode(match), byte => byte.toString(16).padStart(2, '0')).join('')}`;
         if (registered.has(id) || !await chrome.permissions.contains({ origins: [match] })) continue;
         await chrome.scripting.registerContentScripts([{

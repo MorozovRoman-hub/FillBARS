@@ -12,7 +12,83 @@
     }
     const get=(page,name)=>{try{return tidy(page?.getVar?.(name));}catch(_){return '';}};
     const caption=(page,element,name)=>{try{return tidy(page?.getCaption?.(name)||element?.querySelector(`[name="${name}"]`)?.textContent);}catch(_){return '';}};
-    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    function createDatasetReader(){
+        const forms=new Map();
+        function nativeUrl(endpoint, form) {
+            // The native forms use the document base. D3 also exposes its own getform.php.
+            const url = new scope.URL(endpoint, scope.document.baseURI);
+            if (url.origin !== scope.location.origin) throw new Error('Неподдерживаемый адрес БАРС');
+            url.searchParams.set('Form', form);
+            const native = scope.D3Api;
+            for (const [key, value] of Object.entries({
+                theme: scope.SYS_current_theme, cache: native?.SYS_CACHE_UID,
+                cache_enabled: native?.cache_enabled, session_cache: native?.session_cache
+            })) if (value != null) url.searchParams.set(key, value);
+            url.searchParams.set('modal', '1');
+            return url;
+        }
+
+        async function nativePost(url, params, signal) {
+            const response = await scope.fetch(url, {
+                method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+                headers: { Method: `POST ${url.pathname.split('/').at(-1)}${url.search} HTTP/1.1`,
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                body: new scope.URLSearchParams(params)
+            });
+            if (!response.ok) throw new Error('Запрос БАРС завершился с ошибкой');
+            return response;
+        }
+
+        async function formDataset(form, name, variables, signal) {
+            const key = `${form}:${name}`;
+            const url = nativeUrl('getform.php', form);
+            const runtimeKey = url.href;
+            const cached = forms.get(key);
+            if (cached?.runtimeKey === runtimeKey) return cached;
+            const response = await nativePost(url, {}, signal);
+            // Read the active deployment's bindings and form cache without mounting its UI.
+            const template = scope.document.createElement('template');
+            template.innerHTML = await response.text();
+            const descriptors = [...template.content.querySelectorAll('[cmptype="sysinfo"] dataset')]
+                .filter(element => element.getAttribute('name') === name);
+            if (descriptors.length !== 1) throw new Error('Набор данных отсутствует в форме БАРС');
+            const descriptor = descriptors[0];
+            const bindings = [...descriptor.querySelectorAll('var[get][src]')];
+            const names = Object.fromEntries(Object.keys(variables).map(source => {
+                const matches = bindings.filter(binding => binding.getAttribute('src').toLowerCase() === source.toLowerCase());
+                const target = matches.length === 1 ? matches[0].getAttribute('get') : '';
+                if (!/^[a-z0-9_]+$/i.test(target)) throw new Error('БАРС не подтвердил привязку параметров');
+                return [source, target];
+            }));
+            if (new Set(Object.values(names)).size !== Object.keys(names).length) throw new Error('БАРС вернул неоднозначные привязки');
+            // Only cache the form definition, never identifiers from the first patient.
+            const metadata = { runtimeKey, formCache: response.headers.get('FormCache'), mode: descriptor.getAttribute('mode'),
+                bindings: names };
+            forms.set(key, metadata);
+            return metadata;
+        }
+
+        async function dataset(form, name, fields, variables, extras, signal) {
+            const metadata = await formDataset(form, name, variables, signal);
+            const url = nativeUrl('getdata.php', form);
+            url.searchParams.set('baseForm', form);
+            if (metadata.formCache) url.searchParams.set('FormCache', metadata.formCache);
+            const params = Object.fromEntries(Object.entries(variables).map(([source, value]) => [metadata.bindings[source], value]));
+            if (metadata.mode) params.mode = metadata.mode;
+            const response = await nativePost(url, { DataSet: name, ...params, ...extras }, signal);
+            const xml = new scope.DOMParser().parseFromString(await response.text(), 'text/xml');
+            const root = xml.documentElement;
+            if (root.tagName !== 'DataSet' || root.getAttribute('name') !== name || root.querySelector('Error, ERROR_REQUEST')) {
+                throw new Error('БАРС вернул неизвестный ответ');
+            }
+            return [...root.children].filter(child => child.tagName === 'row').map(row =>
+                Object.fromEntries([...row.children].filter(cell => fields.includes(cell.tagName))
+                    .map(cell => [cell.tagName, cell.textContent])));
+        }
+
+        dataset.clear=()=>forms.clear();
+        return dataset;
+    }
     function resultLines(row){
         return String(row.RES||'').replace(/<br\s*\/?\s*>/gi,'\n').replace(/<[^>]*>/g,'')
             .replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/\u00a0/g,' ').split(/[;\n]/);
@@ -88,58 +164,42 @@
         if(!history||!page)return {historyFound:false};
         const ids=['AGENT','PERSMEDCARD','HH_ID'].map(name=>get(page,name));
         if(ids.some(id=>!id))return {historyFound:true,error:'Не загружены идентификаторы истории болезни.'};
-        const identity=()=>['AGENT','PERSMEDCARD','HH_ID'].map(name=>get(page,name)).join('|');
+        const caseId=get(page,'DISEASECASE');
+        const identity=()=>['AGENT','PERSMEDCARD','HH_ID','DISEASECASE','HH_DEP_ID'].map(name=>get(page,name)).join('|');
         const original=identity();
         const current=()=>history.isConnected&&identity()===original;
         const birthDate=caption(page,history,'PAT_BDATE').match(/\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{2}-\d{2}/)?.[0]||'';
         const data={historyFound:true,sex:caption(page,history,'PAT_SEX')||get(page,'NSEX'),birthDate,warnings:[]};
-        function openRows(selector,formName,datasetName){
-            for(const element of scope.document.querySelectorAll(selector)){
-                const candidate=pageOf(element,formName);
-                if(get(candidate,'PERSMEDCARD')!==ids[1])continue;
-                const rows=candidate?.getDataSet?.(datasetName,false)?.data;
-                if(Array.isArray(rows)&&rows.length)return rows.slice();
-            }
-            return [];
-        }
-        async function dataset(formName,datasetName,count){
+        const reader=createDatasetReader();
+        async function dataset(form,name,fields,variables,extras={}){
             if(!current())throw new Error('Пациент изменился во время чтения исследований.');
-            if(typeof scope.openWindow!=='function'||typeof scope.closeWindow!=='function')return [];
-            let child=null;
+            const controller=new scope.AbortController();
+            const timer=scope.setTimeout(()=>controller.abort(),timeout);
             try{
-                const vars={AGENT:ids[0],AGENT_ID:ids[0],PERSMEDCARD:ids[1],HH_ID:ids[2],HH_DEP_ID:get(page,'HH_DEP_ID'),DISEASECASE:get(page,'DISEASECASE'),DISEASE_HISTORY_PK_ID:get(page,'PAYMENT_KIND_ID')};
-                child=scope.openWindow({name:formName,vars,oncreate(){const c=this?.page||child;try{const dom=c?.getContainer?.()?.GetMainDOM?.();if(dom)dom.style.cssText='visibility:hidden!important;pointer-events:none!important';}catch(_){/* Container not attached yet. */}}},true,1,1);
-                const end=Date.now()+timeout;
-                let ds=null;
-                while(Date.now()<end&&current()){
-                    ds=child?.getDataSet?.(datasetName,false);
-                    if(ds&&typeof child?.refreshDataSet==='function')break;
-                    await wait(100);
-                }
+                const rows=await reader(form,name,fields,variables,extras,controller.signal);
                 if(!current())throw new Error('Пациент изменился во время чтения исследований.');
-                if(!ds||typeof ds.setData!=='function')return [];
-                if(count&&typeof child.setVar==='function'){
-                    child.setVar('ancnt',count);child.setVar('anst',1);
-                }
-                let completed=false;
-                const dataEnd=Date.now()+timeout;
-                const originalSet=ds.setData;
-                ds.setData=function(...args){const result=originalSet.apply(this,args);completed=true;return result;};
-                try{
-                    child.refreshDataSet(datasetName);
-                    while(!completed&&Date.now()<dataEnd&&current())await wait(100);
-                    if(!current())throw new Error('Пациент изменился во время чтения исследований.');
-                    return completed&&Array.isArray(ds.data)?ds.data.slice():[];
-                }finally{if(ds.setData!==originalSet)ds.setData=originalSet;}
-            }catch(error){if(!current())throw error;data.warnings.push(datasetName+': '+String(error.message||error));return [];}
-            finally{try{if(child&&!child.destroyed)scope.closeWindow(null,child);}catch(_){/* Already closed by BARS. */}}
+                return rows;
+            }catch(error){
+                if(!current())throw error;
+                data.warnings.push(name+': '+String(error.message||error));
+                return [];
+            }finally{scope.clearTimeout(timer);}
         }
-        const constitution=openRows('.patients_information','ArmPatientsInDep/patients_information','DS_CONSITUTION_SPS')
-            ||[];
-        if(!constitution.length)constitution.push(...await dataset('ArmPatientsInDep/patients_information','DS_CONSITUTION_SPS'));
+        // Read only dataset definitions and data; never mount forms whose onshow
+        // actions inherit the unrelated active laboratory-order context.
+        const constitution=await dataset('ArmPatientsInDep/patients_information','DS_CONSITUTION_SPS',
+            ['ANTHROP_NAME','A_VALUE','MEAS'],{AGENT:ids[0]});
         Object.assign(data,weightFromRows(constitution),heightFromRows(constitution));
-        const labs=openRows('.wrap_analyses','ArmPatientsInDep/Wrappers/analyses','DS_ANALYSES');
-        if(!labs.length)labs.push(...await dataset('ArmPatientsInDep/Wrappers/analyses','DS_ANALYSES',100));
+        // A visible laboratory window can contain only the currently selected department,
+        // an active filter or another episode of the same patient's treatment.
+        // Read a separate dataset without modifying that window or its filters.
+        const allLabs=caseId?await dataset('ArmPatientsInDep/Wrappers/analyses','DS_ANALYSES',
+            ['DISEASECASE','HH_DEP','RES','SERVICE_NAME','SVISIT_DATE','SREG_DATE'],
+            {DISEASECASE:caseId,HH_DEP_ID:''},{_c:'100',_s:'1',_pageNum:'0',
+                '_srt[VISIT_DATE]':'-1','_srt[REG_DATE]':'-2','_srt[ID]':'-3'}):[];
+        const labs=allLabs.filter(row=>tidy(row.DISEASECASE)===caseId);
+        if(!caseId)data.warnings.push('Не определён текущий случай госпитализации. Анализы не загружены.');
+        if(allLabs.length&&!labs.length)data.warnings.push('БАРС не подтвердил принадлежность анализов текущей госпитализации.');
         data.labHistory={creatinine:[],hemoglobin:[],glucose:[]};
         for(const row of labs){
             for(const [key,parse] of [['creatinine',creatinineFromRows],['hemoglobin',hemoglobinFromRows],['glucose',glucoseFromRows]]){
@@ -159,6 +219,6 @@
         if(!data.glucose)data.warnings.push('Глюкоза с единицей измерения не найдена среди последних 100 лабораторных направлений.');
         return data;
     }
-    const api={read,pageOf,resultLines,creatinineFromRows,hemoglobinFromRows,glucoseFromRows,weightFromRows,heightFromRows};scope.FillBARSKidneyBars=api;
+    const api={read,createDatasetReader,pageOf,resultLines,creatinineFromRows,hemoglobinFromRows,glucoseFromRows,weightFromRows,heightFromRows};scope.FillBARSKidneyBars=api;
     if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

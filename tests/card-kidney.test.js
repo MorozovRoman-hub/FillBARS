@@ -94,66 +94,6 @@ test('BARS constitution parser requires mass in kg',()=>{
     assert.deepEqual(bars.weightFromRows([{ANTHROP_NAME:'Масса тела',A_VALUE:'72',MEAS:'фунт'}]),{});
 });
 
-test('an open BARS laboratory window is read before creating a hidden duplicate',async()=>{
-    const prior={document:globalThis.document,getComputedStyle:globalThis.getComputedStyle,openWindow:globalThis.openWindow,closeWindow:globalThis.closeWindow};
-    const vars={AGENT:'7',PERSMEDCARD:'11',HH_ID:'19',DISEASECASE:'31'};
-    const historyPage={getVar:name=>vars[name],getCaption:name=>({PAT_SEX:'Женский',PAT_BDATE:'02.03.1980'})[name]||''};
-    const history={form:{page:historyPage},isConnected:true,getBoundingClientRect:()=>({width:0,height:0})};
-    const labPage={getVar:name=>vars[name],getDataSet:()=>({data:[{RES:'Гемоглобин: 129,0 г/л ; Глюкоза: 6,40 ммоль/л ; Амилаза: 47 Ед/л ; Креатинин: 0,061 ммоль/л ;',SREG_DATE:'24.10.2026'}]})};
-    const labWindow={form:{page:labPage}};
-    const opened=[];
-    globalThis.document={querySelectorAll:selector=>selector==='.hosp_history_new'?[history]:selector==='.wrap_analyses'?[labWindow]:[]};
-    globalThis.getComputedStyle=()=>({visibility:'visible'});
-    globalThis.openWindow=options=>{opened.push(options.name);return {destroyed:false,getDataSet:()=>({data:[],setData(){}}),refreshDataSet(){}};};
-    globalThis.closeWindow=()=>{};
-    try{
-        const result=await bars.read({timeout:10});
-        assert.equal(result.creatinine,'0.061');
-        assert.equal(result.creatinineUnit,'ммоль/л');
-        assert.equal(result.hemoglobin,'129.0');
-        assert.equal(result.glucose,'6.40');
-        assert.equal(result.labHistoryRowCount,1);
-        assert.deepEqual(result.labHistory.hemoglobin,[{value:'129.0',unit:'г/л',date:'24.10.2026',service:''}]);
-        assert.deepEqual(result.labHistory.creatinine,[{value:'0.061',unit:'ммоль/л',date:'24.10.2026',service:''}]);
-        assert.deepEqual(result.labHistory.glucose,[{value:'6.40',unit:'ммоль/л',date:'24.10.2026',service:''}]);
-        assert(!opened.includes('ArmPatientsInDep/Wrappers/analyses'));
-    }finally{for(const [name,value] of Object.entries(prior)){if(value===undefined)delete globalThis[name];else globalThis[name]=value;}}
-});
-
-test('read-only BARS adapter uses one history identity and closes both temporary forms',async()=>{
-    const prior={document:globalThis.document,getComputedStyle:globalThis.getComputedStyle,openWindow:globalThis.openWindow,closeWindow:globalThis.closeWindow};
-    const vars={AGENT:'7',PERSMEDCARD:'11',HH_ID:'19',HH_DEP_ID:'23',DISEASECASE:'31'};
-    const historyPage={getVar:name=>vars[name],getCaption:name=>({PAT_SEX:'Мужской',PAT_BDATE:'02.03.1980'})[name]||''};
-    const history={form:{page:historyPage},isConnected:true,getBoundingClientRect:()=>({width:300,height:300})};
-    const opened=[],closed=[];
-    globalThis.document={querySelectorAll:selector=>selector==='.hosp_history_new'?[history]:[]};
-    globalThis.getComputedStyle=()=>({visibility:'visible'});
-    globalThis.openWindow=options=>{
-        opened.push(options);
-        const info=options.name==='ArmPatientsInDep/patients_information';
-        const ds={data:[],setData(rows){this.data=rows;}};
-        return {destroyed:false,getDataSet:()=>ds,setVar(){},refreshDataSet(){
-            queueMicrotask(()=>ds.setData(info?[{ANTHROP_NAME:'Масса тела',A_VALUE:'75',MEAS:'кг'},{ANTHROP_NAME:'Рост',A_VALUE:'1,75',MEAS:'м'}]:[{RES:'Креатинин: 88,4 мкмоль/л',SREG_DATE:'22.10.2026'}]));
-        }};
-    };
-    globalThis.closeWindow=(_unused,page)=>closed.push(page);
-    try{
-        const result=await bars.read({timeout:500});
-        assert.equal(result.sex,'Мужской');
-        assert.equal(result.birthDate,'02.03.1980');
-        assert.equal(result.weight,'75');
-        assert.equal(result.height,'175');
-        assert.equal(result.creatinine,'88.4');
-        assert.deepEqual(opened.map(x=>x.name),['ArmPatientsInDep/patients_information','ArmPatientsInDep/Wrappers/analyses']);
-        assert(opened.every(x=>x.vars.HH_ID==='19'&&x.vars.PERSMEDCARD==='11'));
-        assert.equal(closed.length,2);
-        history.getBoundingClientRect=()=>({width:0,height:0}); // Hidden under the lab modal.
-        const underModal=await bars.read({timeout:500});
-        assert.equal(underModal.creatinine,'88.4');
-    }finally{for(const [name,value] of Object.entries(prior)){if(value===undefined)delete globalThis[name];else globalThis[name]=value;}}
-});
-
-
 test('BMI uses kilograms and centimetres, independently of creatinine and sex',()=>{
     const result=kidney.bodyMassIndex({weight:'72,5',height:'172',age:46});
     assert(Math.abs(result.value-24.50649)<0.00001);

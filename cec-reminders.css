@@ -83,3 +83,16 @@ span[data-fillbars-cec] {
 [data-fillbars-cec="13"] { background: #fff3bc; color: #573d00; }
 [data-fillbars-cec="14"] { background: #ffd8ab; color: #632d00; }
 [data-fillbars-cec="15"] { background: #ffd3d3; color: #821924; }
+
+[data-fillbars-epicrisis] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 5px;
+    padding: 1px 8px 1px 4px;
+    background: #15803d;
+    color: #fff;
+    font: 700 12px/1.4 Arial, sans-serif;
+    clip-path: polygon(0 0, 100% 0, 80% 50%, 100% 100%, 0 100%);
+    vertical-align: middle;
+}

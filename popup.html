@@ -519,7 +519,7 @@
 </head>
 <body>
     <header class="app-header">
-        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">5.2.76</small></h3>
+        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">5.2.81</small></h3>
         <div class="header-actions">
             <button id="cecCheck" class="header-settings header-cec" type="button" title="Проверить сроки КЭК в списке пациентов">КЭК</button>
             <button id="settingsToggle" class="header-settings" type="button" title="Настройки и профили" aria-label="Настройки и профили">⚙</button>
@@ -625,7 +625,7 @@
     <div id="status" class="status"></div>
     <div class="footer">Все данные обрабатываются локально внутри расширения</div>
     <div class="author">🧠 Идея и разработка: <strong>MorozovRV</strong> и <strong>Bitucckyi VA</strong></div>
-    <div class="version">Версия 5.2.76 | Для медицинских информационных систем</div>
+    <div class="version">Версия 5.2.81 | Для медицинских информационных систем</div>
 
     <div id="settingsPanel" class="panel hidden">
         <div class="panel-header">
@@ -653,6 +653,14 @@
                 <input id="labRepeatDays" type="number" min="1" max="365" step="1" value="7" style="width:70px" disabled> дней
             </label>
             <p id="labRepeatStatus" class="hint" role="status">Откройте список пациентов в БАРС.</p>
+            <label class="research-row">
+                <input id="epicrisisEnabled" type="checkbox" disabled>
+                <span>Напоминать об этапном эпикризе (зелёный флажок «Э»)</span>
+            </label>
+            <label for="epicrisisDays">Показывать каждые
+                <input id="epicrisisDays" type="number" min="1" max="365" step="1" value="10" style="width:70px" disabled> дней госпитализации
+            </label>
+            <p id="epicrisisStatus" class="hint" role="status">Откройте список лечащего врача в БАРС.</p>
         </div>
 
         <div class="section">

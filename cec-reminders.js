@@ -8,13 +8,20 @@
     const gridSelector = `${legacyGrid}, ${newGrid}`;
     const rowSelector = 'tr[cmptype="GridRow"]';
     const ownSelector = '[data-fillbars-cec]';
+    const epicrisisSelector = '[data-fillbars-epicrisis]';
+    const decorations = `${ownSelector}, ${epicrisisSelector}`;
     const panelSelector = 'details[data-fillbars-cec="panel"]';
     const dayMs = 86_400_000;
     const storagePrefix = `fillbars-cec:${location.origin}:`;
+    const site = `${location.protocol}//${location.hostname}/*`;
+    const epicrisisEnabledKey = `fillbars-epicrisis-enabled:${site}`;
+    const epicrisisDaysKey = `fillbars-epicrisis-days:${site}`;
     const notNeeded = 'not-needed';
     const panels = new Map();
     let scanNumber = 0;
     let lastScannedDate;
+    let epicrisisEnabled = true;
+    let epicrisisDays = 10;
 
     function admissionDate(value) {
         const match = /^(\d{2})\.(\d{2})\.(\d{4})(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/.exec(value);
@@ -45,6 +52,14 @@
         return date >= admission && date <= today && isoDate(date) === mark ? date : null;
     }
 
+    const nextKey = key => `${key}:next`;
+    function nextDate(value, admission) {
+        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+        const date = Date.parse(value);
+        return Number.isFinite(date) && date >= admission && isoDate(date) === value ? date : null;
+    }
+    const displayDate = timestamp => isoDate(timestamp).split('-').reverse().join('.');
+
     function visible(element) {
         return element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible';
     }
@@ -62,14 +77,35 @@
         const { element } = panels.get(grid);
         if (!retainedPanels.has(element)) element.remove();
         panels.delete(grid);
-        grid.querySelectorAll(ownSelector).forEach(element => element.remove());
+        grid.querySelectorAll(decorations).forEach(element => element.remove());
     }
 
     function historyLink(row) {
         return row.querySelector('a[name="HH_LINK"], td[column_name="HOSP_HISTORY"] a, td[cont="HOSP_HISTORY"] a');
     }
 
-    function setBadge(row, day, completed) {
+    function setEpicrisisFlag(row, day = 0) {
+        let flag = row.querySelector(epicrisisSelector);
+        const link = epicrisisEnabled && day > 0 && day % epicrisisDays === 0 && historyLink(row);
+        if (!link) {
+            flag?.remove();
+            return;
+        }
+        if (!flag) {
+            flag = document.createElement('span');
+            flag.dataset.fillbarsEpicrisis = '';
+            flag.textContent = 'Э';
+            flag.setAttribute('role', 'img');
+        }
+        const title = `Написать этапный эпикриз · ${day}-й день госпитализации`;
+        if (flag.title !== title) {
+            flag.title = title;
+            flag.setAttribute('aria-label', title);
+        }
+        if (link.nextElementSibling !== flag) link.after(flag);
+    }
+
+    function setBadge(row, day, completed, next = null, today) {
         let badge = row.querySelector(ownSelector);
         const cell = day >= 13 && historyLink(row)?.closest('td');
         if (!cell) {
@@ -80,12 +116,14 @@
         if (badge.parentElement !== cell) cell.append(badge);
         const tone = String(Math.min(day, 15));
         if (badge.dataset.fillbarsCec !== tone) badge.dataset.fillbarsCec = tone;
-        const label = completed ? `Проверьте срок КЭК · ${day} дн. после КЭК` : `Проверьте срок КЭК · ${day}-й день`;
+        const remaining = next === null ? null : (next - today) / dayMs;
+        const label = next !== null ? `Следующая КЭК ${displayDate(next)} · ${remaining < 0 ? `просрочено на ${-remaining} дн.` : remaining === 0 ? 'сегодня' : `через ${remaining} дн.`}`
+            : completed ? `Проверьте срок КЭК · ${day} дн. после КЭК` : `Проверьте срок КЭК · ${day}-й день`;
         if (badge.textContent !== label) badge.textContent = label;
     }
 
     function renderEntry(entry, grid) {
-        const { label, key, mark, admission, today } = entry;
+        const { label, key, mark, admission, today, nextMark } = entry;
         const item = document.createElement('li');
         const patient = document.createElement('button');
         patient.type = 'button';
@@ -131,6 +169,19 @@
         date.max = isoDate(today);
         dateLabel.append(date);
         editor.append(dateLabel);
+        const nextEditor = document.createElement('div');
+        nextEditor.className = 'fillbars-cec-actions';
+        const nextLabel = document.createElement('label');
+        nextLabel.textContent = 'Дата следующей КЭК ';
+        const nextInput = document.createElement('input');
+        nextInput.type = 'date';
+        nextInput.dataset.cecNextDate = '';
+        const completed = completedDate(mark, admission, today);
+        const nextMinimum = completed === null ? admission : completed + dayMs;
+        nextInput.min = isoDate(nextMinimum);
+        nextInput.value = nextDate(nextMark, admission) === null ? '' : nextMark;
+        nextLabel.append(nextInput);
+        nextEditor.append(nextLabel);
 
         function currentRow() {
             const row = entry.link.closest('tr');
@@ -149,8 +200,8 @@
             saving = true;
             error.textContent = '';
             try {
-                if (value === null) await chrome.storage.local.remove(key);
-                else await chrome.storage.local.set({ [key]: value });
+                if (value === null) await chrome.storage.local.remove([key, nextKey(key)]);
+                else await chrome.storage.local.set({ [key]: value, ...(nextMark ? { [nextKey(key)]: '' } : {}) });
                 editor.hidden = true;
                 scheduleScan();
             } catch {
@@ -196,6 +247,32 @@
             }
         });
         if (mark) addButton(actions, 'Снять отметку', () => save(null));
+        async function saveNext(value) {
+            if (saving || !currentRow()) return;
+            if (value && (nextDate(value, nextMinimum) === null || !nextInput.validity.valid)) {
+                error.textContent = 'Укажите дату не раньше поступления и позже последней проведённой КЭК.';
+                return;
+            }
+            saving = true;
+            error.textContent = '';
+            try {
+                // An explicit next date re-enables reminders after an exemption.
+                await chrome.storage.local.set({ [nextKey(key)]: value, ...(value && mark === notNeeded ? { [key]: null } : {}) });
+                scheduleScan();
+            } catch {
+                error.textContent = 'Не удалось сохранить дату следующей КЭК. Повторите попытку.';
+            } finally {
+                saving = false;
+            }
+        }
+        addButton(nextEditor, 'Сохранить следующую дату', () => {
+            if (!nextInput.value) {
+                error.textContent = 'Укажите дату следующей КЭК или нажмите «Сбросить следующую дату».';
+                return;
+            }
+            void saveNext(nextInput.value);
+        });
+        if (nextMark) addButton(nextEditor, 'Сбросить следующую дату', () => saveNext(''));
         addButton(editor, 'Сохранить дату', () => {
             if (completedDate(date.value, admission, today) === null) {
                 error.textContent = 'Укажите дату от поступления до сегодняшнего дня.';
@@ -207,7 +284,7 @@
             editor.hidden = true;
             error.textContent = '';
         });
-        item.append(actions, editor, error);
+        item.append(actions, editor, nextEditor, error);
         return item;
     }
 
@@ -237,9 +314,9 @@
 
         const [summary, note, list] = panel.element.children;
         const counts = [
-            [' · 15-й день и далее: ', totals.later],
-            [' · 14-й: ', totals.next],
-            [' · 13-й: ', totals.soon]
+            [' · Сегодня/просрочено: ', totals.later],
+            [' · Завтра: ', totals.next],
+            [' · Через 2 дня: ', totals.soon]
         ];
         const title = storageUnavailable ? 'КЭК · отметки недоступны' : 'КЭК · текущая страница';
         const heading = title + counts.map(([label, count]) => label + count).join('');
@@ -252,14 +329,14 @@
             }));
         }
         const explanation = (storageUnavailable ? 'Отметки КЭК недоступны. Обновите страницу, чтобы повторить проверку.'
-            : `Проверено: ${totals.checked}. Нажмите на фамилию, чтобы найти «Номер ИБ» в таблице. Отметки действуют в этом браузере. Срок ЭЛН и решения КЭК сверяйте в карте.`)
+            : `Проверено: ${totals.checked}. Указанная дата следующей КЭК имеет приоритет; без неё действует прежний расчёт. Сохранение проведённой КЭК сбрасывает следующую дату. Отметки действуют в этом браузере. Срок ЭЛН и решения КЭК сверяйте в карте.`)
             + (totals.unknown ? ` Строк без данных для расчёта: ${totals.unknown}.` : '');
         if (note.textContent !== explanation) note.textContent = explanation;
         entries.sort((a, b) => b.day - a.day);
-        if (entries.length === panel.entries?.length && entries.every(({ link, label, key, mark, today }, index) => {
+        if (entries.length === panel.entries?.length && entries.every(({ link, label, key, mark, nextMark, today }, index) => {
             const previous = panel.entries[index];
             return (key || link === previous.link) && key === previous.key && label === previous.label
-                && mark === previous.mark && today === previous.today;
+                && mark === previous.mark && nextMark === previous.nextMark && today === previous.today;
         })) {
             entries.forEach(({ link }, index) => { panel.entries[index].link = link; });
             return;
@@ -292,35 +369,50 @@
         let storageUnavailable = false;
         if (keys.length) {
             try {
-                marks = await chrome.storage.local.get(keys);
+                marks = await chrome.storage.local.get([...keys.flatMap(key => [key, nextKey(key)]), epicrisisEnabledKey, epicrisisDaysKey]);
             } catch {
                 storageUnavailable = true;
             }
         }
         const render = request === scanNumber;
+        if (render && !storageUnavailable) {
+            epicrisisEnabled = marks[epicrisisEnabledKey] !== false;
+            const days = marks[epicrisisDaysKey];
+            epicrisisDays = Number.isInteger(days) && days >= 1 && days <= 365 ? days : 10;
+        }
         const results = pages.map(({ grid, rows }) => {
             const totals = { checked: 0, unknown: 0, soon: 0, next: 0, later: 0 };
             const entries = [];
             for (const { row, link, admission, key, unknown } of rows) {
                 if (unknown || (storageUnavailable && key)) {
                     totals.unknown++;
-                    if (render) setBadge(row, 0);
+                    if (render) {
+                        setBadge(row, 0);
+                        setEpicrisisFlag(row, !unknown && link ? (today - admission) / dayMs + 1 : 0);
+                    }
                     continue;
                 }
                 if (!link) {
-                    if (render) setBadge(row, 0);
+                    if (render) {
+                        setBadge(row, 0);
+                        setEpicrisisFlag(row);
+                    }
                     continue;
                 }
                 const mark = marks[key];
+                if (render) setEpicrisisFlag(row, (today - admission) / dayMs + 1);
                 const completed = completedDate(mark, admission, today);
                 const exempt = mark === notNeeded;
-                const day = exempt ? 0 : completed === null ? (today - admission) / dayMs + 1 : (today - completed) / dayMs;
+                const nextMark = marks[nextKey(key)];
+                const next = nextDate(nextMark, completed === null ? admission : completed + dayMs);
+                const day = exempt ? 0 : next !== null ? 15 + (today - next) / dayMs
+                    : completed === null ? (today - admission) / dayMs + 1 : (today - completed) / dayMs;
                 totals.checked++;
-                if (render) setBadge(row, day, completed !== null);
+                if (render) setBadge(row, day, completed !== null, exempt ? null : next, today);
                 if (day >= 13) totals[day === 13 ? 'soon' : day === 14 ? 'next' : 'later']++;
-                const detail = exempt ? 'КЭК не нужна' : completed === null ? `${day}-й день госпитализации`
+                const detail = exempt ? 'КЭК не нужна' : next !== null ? `следующая КЭК ${displayDate(next)}` : completed === null ? `${day}-й день госпитализации`
                     : `КЭК от ${mark.split('-').reverse().join('.')} · прошло ${day} дн.`;
-                entries.push({ link, day, key, mark, admission, today, label: `${link.textContent.trim()} · ${detail}` });
+                entries.push({ link, day, key, mark, nextMark, admission, today, label: `${link.textContent.trim()} · ${detail}` });
             }
             if (render && grid.isConnected && visible(grid)) renderPanel(grid, entries, totals, storageUnavailable);
             if (storageUnavailable) totals.storageUnavailable = true;
@@ -349,12 +441,12 @@
     new MutationObserver(records => {
         if (records.some(record => {
             const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-            if (!target || target.closest(ownSelector)) return false;
+            if (!target || target.closest(decorations)) return false;
             const inGrid = !!target.closest(gridSelector);
             if (record.type === 'characterData') return inGrid;
             if (record.type === 'childList') {
                 return [...record.addedNodes, ...record.removedNodes].some(node =>
-                    !node.matches?.(ownSelector) && (inGrid || panels.has(node) || node.matches?.(gridSelector)
+                    !node.matches?.(decorations) && (inGrid || panels.has(node) || node.matches?.(gridSelector)
                         || node.querySelector?.(gridSelector) || [...panels.keys()].some(grid => node.contains(grid))));
             }
             if (target.matches('input[name="N_TYPE"]')) return true;
@@ -380,7 +472,8 @@
         if (!document.hidden) scheduleScan();
     });
     chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && Object.keys(changes).some(key => key.startsWith(storagePrefix))) scheduleScan();
+        if (area === 'local' && Object.keys(changes).some(key => key.startsWith(storagePrefix)
+            || key === epicrisisEnabledKey || key === epicrisisDaysKey)) scheduleScan();
     });
     setInterval(() => {
         if (!document.hidden && new Date().toDateString() !== lastScannedDate) scheduleScan();

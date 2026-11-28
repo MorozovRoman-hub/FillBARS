@@ -55,9 +55,9 @@ function fixture(t, rows, d3 = false, state = { saved: {}, now: [2026, 10, 10, 1
                 return Object.fromEntries(keys.map(key => [key, state.saved[key]]));
             },
             set: async values => Object.assign(state.saved, values),
-            remove: async key => { delete state.saved[key]; }
+            remove: async keys => { for (const key of Array.isArray(keys) ? keys : [keys]) delete state.saved[key]; }
         },
-        onChanged: { addListener() {} }
+        onChanged: { addListener(listener) { (state.listeners ||= []).push(listener); } }
     } };
     window.eval(source);
     return window;
@@ -67,6 +67,241 @@ async function repaint(window) {
     await new Promise(resolve => window.requestAnimationFrame(resolve));
     await new Promise(resolve => setImmediate(resolve));
 }
+
+function button(window, text) {
+    return [...window.document.querySelectorAll('li button')].find(button => button.textContent === text);
+}
+
+for (const d3 of [false, true]) {
+    test(`epicrisis flags appear only on multiples of ten hospital days beside the history number: ${d3 ? 'NEW' : 'legacy'}`, async t => {
+        const rows = [row(1, '01.11.2026'), row(2, '22.10.2026'), row(3, '12.10.2026'),
+            row(4, '02.11.2026'), row(5, '31.10.2026'), row(6, '01.11.2026', '10.11.2026'),
+            row(7, '01.11.2026', '', 'hidden'), row(8, '31.09.2026')]
+            .map(html => d3 ? html.replace('cmptype="GridRow"', 'cmptype="GridRow" isclone="1"') : html).join('');
+        const window = fixture(t, rows, d3);
+        await repaint(window);
+        const flags = [...window.document.querySelectorAll('[data-fillbars-epicrisis]')];
+        assert.equal(flags.length, 3);
+        for (const [index, flag] of flags.entries()) {
+            assert.equal(flag.textContent, 'Э');
+            assert.match(flag.title, new RegExp(`${(index + 1) * 10}-й день госпитализации`));
+            assert.equal(flag.previousElementSibling.getAttribute('name'), 'HH_LINK');
+            assert.equal(flag.parentElement, flag.closest('tr').querySelector('[name="HH_LINK"]').parentElement);
+        }
+    });
+}
+
+test('epicrisis flags are independent of CEC exemption, next date and storage availability and disappear the following day', async t => {
+    const state = { saved: {}, now: [2026, 10, 10, 12] };
+    const window = fixture(t, row(1, '01.11.2026'), false, state);
+    await repaint(window);
+    button(window, 'КЭК не нужна').click();
+    await repaint(window);
+    assert.ok(window.document.querySelector('[data-fillbars-epicrisis]'));
+    window.document.querySelector('[data-cec-next-date]').value = '2026-12-01';
+    button(window, 'Сохранить следующую дату').click();
+    await repaint(window);
+    assert.ok(window.document.querySelector('[data-fillbars-epicrisis]'));
+    window.chrome.storage.local.get = async () => { throw new Error('storage unavailable'); };
+    await window.FillBARSCECReminders.scan();
+    assert.ok(window.document.querySelector('[data-fillbars-epicrisis]'));
+    state.now = [2026, 10, 11, 12];
+    await window.FillBARSCECReminders.scan();
+    assert.equal(window.document.querySelector('[data-fillbars-epicrisis]'), null);
+    state.now = [2026, 10, 20, 12];
+    await window.FillBARSCECReminders.scan();
+    assert.match(window.document.querySelector('[data-fillbars-epicrisis]').title, /20-й день/);
+    window.document.querySelector('tbody').innerHTML = row(1, '19.11.2026');
+    await window.FillBARSCECReminders.scan();
+    assert.equal(window.document.querySelector('[data-fillbars-epicrisis]'), null);
+});
+
+test('epicrisis enable switch and custom interval update existing rows while preserving CEC alerts', async t => {
+    const enabledKey = 'fillbars-epicrisis-enabled:https://bars.example/*';
+    const daysKey = 'fillbars-epicrisis-days:https://bars.example/*';
+    const state = { saved: { [enabledKey]: false, [daysKey]: 7 }, now: [2026, 10, 10, 12] };
+    const window = fixture(t, row(1, '28.10.2026'), false, state); // 14th hospital day.
+    await repaint(window);
+    const flag = () => window.document.querySelector('[data-fillbars-epicrisis]');
+    assert.equal(flag(), null);
+    assert.ok(window.document.querySelector('span[data-fillbars-cec="14"]'));
+    const change = async (key, value) => {
+        state.saved[key] = value;
+        for (const listener of state.listeners) listener({ [key]: { newValue: value } }, 'local');
+        await repaint(window);
+    };
+    await change(enabledKey, true);
+    assert.match(flag().title, /14-й день/);
+    await change(daysKey, 10);
+    assert.equal(flag(), null);
+    await change(daysKey, 2);
+    assert.ok(flag());
+    await change(enabledKey, false);
+    assert.equal(flag(), null);
+    assert.ok(window.document.querySelector('span[data-fillbars-cec="14"]'));
+    const reopened = fixture(t, row(1, '28.10.2026'), false, state);
+    await repaint(reopened);
+    assert.equal(reopened.document.querySelector('[data-fillbars-epicrisis]'), null);
+});
+
+for (const interval of [0, -1, 1.5, 366, '7']) {
+    test(`invalid epicrisis interval falls back to ten days: ${interval}`, async t => {
+        const state = { saved: { 'fillbars-epicrisis-days:https://bars.example/*': interval }, now: [2026, 10, 10, 12] };
+        const window = fixture(t, row(1, '01.11.2026'), false, state);
+        await repaint(window);
+        assert.ok(window.document.querySelector('[data-fillbars-epicrisis]'));
+    });
+}
+
+test('popup saves the epicrisis toggle and interval for the BARS host, validates days and registers automatic loading', async t => {
+    const { window } = new JSDOM(fs.readFileSync(path.join(__dirname, '../popup.html'), 'utf8'), {
+        url: 'https://extension.example/popup.html', runScripts: 'outside-only'
+    });
+    t.after(() => window.close());
+    window.TextEncoder = TextEncoder;
+    const enabledKey = 'fillbars-epicrisis-enabled:https://bars.example/*';
+    const daysKey = 'fillbars-epicrisis-days:https://bars.example/*';
+    const saved = { [enabledKey]: false };
+    const registered = [];
+    const css = [];
+    window.chrome = {
+        tabs: { query: async () => [{ id: 5, url: 'https://bars.example/mis/' }] },
+        permissions: { request: async () => true },
+        storage: { local: {
+            get: async key => ({ [key]: saved[key] }),
+            set: async values => Object.assign(saved, values),
+            remove: async () => assert.fail('disabled epicrisis must persist false, not remove the preference')
+        } },
+        scripting: {
+            executeScript: async () => [{ result: true }],
+            getRegisteredContentScripts: async () => registered,
+            registerContentScripts: async entries => registered.push(...entries),
+            insertCSS: async options => css.push(options)
+        }
+    };
+    const start = popup.indexOf('async function initPatientMetricsControls(');
+    window.eval(popup.slice(start, popup.indexOf('async function readKidneyDataFromActiveBars(', start)));
+    await window.initPatientMetricsControls('epicrisis');
+    const toggle = window.document.getElementById('epicrisisEnabled');
+    const days = window.document.getElementById('epicrisisDays');
+    const change = async element => {
+        element.dispatchEvent(new window.Event('change'));
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    assert.equal(toggle.checked, false);
+    assert.equal(toggle.disabled, false);
+    assert.equal(days.value, '10');
+    days.value = '7';
+    await change(days);
+    assert.equal(saved[daysKey], 7);
+    days.value = '0';
+    await change(days);
+    assert.equal(days.value, '7');
+    assert.equal(saved[daysKey], 7);
+    toggle.checked = true;
+    await change(toggle);
+    assert.equal(saved[enabledKey], true);
+    assert.equal(registered[0].matches[0], 'https://bars.example/*');
+    assert.equal(registered[0].js[0], 'cec-reminders.js');
+    assert.equal(registered[0].css[0], 'cec-reminders.css');
+    assert.equal(css.length, 1);
+    toggle.checked = false;
+    await change(toggle);
+    assert.equal(saved[enabledKey], false);
+    assert.equal(saved[daysKey], 7);
+});
+
+test('explicit next commission date controls yellow, orange, due and overdue reminders and survives reopening', async t => {
+    const state = { saved: {}, now: [2026, 10, 10, 12] };
+    const window = fixture(t, row(1, '09.11.2026'), false, state);
+    await repaint(window);
+    window.document.querySelector('[data-cec-next-date]').value = '2026-11-12';
+    button(window, 'Сохранить следующую дату').click();
+    await repaint(window);
+    assert.ok(Object.entries(state.saved).some(([key, value]) => key.endsWith(':next') && value === '2026-11-12'));
+    const reopened = fixture(t, row(1, '09.11.2026'), false, state);
+    for (const [day, tone, words] of [[10, '13', 'через 2 дн.'], [11, '14', 'через 1 дн.'], [12, '15', 'сегодня'], [13, '15', 'просрочено на 1 дн.']]) {
+        state.now = [2026, 10, day, 12];
+        const totals = await reopened.FillBARSCECReminders.scan();
+        const badge = reopened.document.querySelector('span[data-fillbars-cec]');
+        assert.equal(badge.dataset.fillbarsCec, tone);
+        assert.ok(badge.textContent.includes(words));
+        assert.match(badge.textContent, /12\.11\.2026/);
+        assert.equal(totals[0][tone === '13' ? 'soon' : tone === '14' ? 'next' : 'later'], 1);
+    }
+});
+
+test('a manually postponed date overrides the original deadline; clearing it restores the legacy calculation', async t => {
+    const state = { saved: {}, now: [2026, 10, 10, 12] };
+    const window = fixture(t, row(1, '01.10.2026'), false, state);
+    await repaint(window);
+    assert.ok(window.document.querySelector('span[data-fillbars-cec="15"]'));
+    window.document.querySelector('[data-cec-next-date]').value = '2026-11-20';
+    button(window, 'Сохранить следующую дату').click();
+    await repaint(window);
+    assert.equal(window.document.querySelector('span[data-fillbars-cec]'), null);
+    button(window, 'Сбросить следующую дату').click();
+    await repaint(window);
+    assert.ok(window.document.querySelector('span[data-fillbars-cec="15"]'));
+});
+
+test('saving a conducted commission clears the old appointment and a shortened next interval can be set', async t => {
+    const state = { saved: {}, now: [2026, 10, 10, 12] };
+    const window = fixture(t, row(1, '01.11.2026'), false, state);
+    await repaint(window);
+    window.document.querySelector('[data-cec-next-date]').value = '2026-11-10';
+    button(window, 'Сохранить следующую дату').click();
+    await repaint(window);
+    assert.ok(window.document.querySelector('span[data-fillbars-cec="15"]'));
+    button(window, 'КЭК проведена').click();
+    button(window, 'Сохранить дату').click();
+    await repaint(window);
+    assert.equal(window.document.querySelector('span[data-fillbars-cec]'), null);
+    assert.ok(Object.values(state.saved).includes('2026-11-10'));
+    window.document.querySelector('[data-cec-next-date]').value = '2026-11-15';
+    button(window, 'Сохранить следующую дату').click();
+    await repaint(window);
+    state.now = [2026, 10, 13, 12];
+    await window.FillBARSCECReminders.scan();
+    assert.ok(window.document.querySelector('span[data-fillbars-cec="13"]'));
+    button(window, 'Сбросить следующую дату').click();
+    await repaint(window);
+    assert.equal(window.document.querySelector('span[data-fillbars-cec]'), null, 'falls back to 3 days since conducted commission');
+});
+
+test('invalid dates are rejected and a new hospital admission does not inherit the earlier next date', async t => {
+    const state = { saved: {}, now: [2026, 10, 10, 12] };
+    const window = fixture(t, row(1, '09.11.2026'), false, state);
+    await repaint(window);
+    const input = window.document.querySelector('[data-cec-next-date]');
+    input.value = '2026-11-08';
+    button(window, 'Сохранить следующую дату').click();
+    assert.equal(Object.keys(state.saved).length, 0);
+    assert.match(window.document.querySelector('li [role="status"]').textContent, /Укажите дату/);
+    input.value = '2026-11-12';
+    button(window, 'Сохранить следующую дату').click();
+    await repaint(window);
+    window.document.querySelector('tbody').innerHTML = row(1, '10.11.2026');
+    await window.FillBARSCECReminders.scan();
+    assert.equal(window.document.querySelector('[data-cec-next-date]').value, '');
+    assert.equal(window.document.querySelector('span[data-fillbars-cec]'), null);
+});
+
+test('an exemption suppresses reminders, and explicitly scheduling a new commission re-enables them', async t => {
+    const state = { saved: {}, now: [2026, 10, 10, 12] };
+    const window = fixture(t, row(1, '01.10.2026'), false, state);
+    await repaint(window);
+    button(window, 'КЭК не нужна').click();
+    await repaint(window);
+    assert.equal(window.document.querySelector('span[data-fillbars-cec]'), null);
+    window.document.querySelector('[data-cec-next-date]').value = '2026-11-12';
+    button(window, 'Сохранить следующую дату').click();
+    await repaint(window);
+    assert.ok(window.document.querySelector('span[data-fillbars-cec="13"]'));
+    button(window, 'КЭК не нужна').click();
+    await repaint(window);
+    assert.equal(window.document.querySelector('span[data-fillbars-cec]'), null);
+});
 
 test('counts calendar days across a month boundary and skips discharged and hidden patients', async t => {
     const window = fixture(t, [
@@ -189,7 +424,7 @@ test('detects the D3 attending doctor list and checks loaded rows without legacy
     const window = fixture(t, rows, true);
     await repaint(window);
     const { document } = window;
-    assert.match(document.querySelector('summary').textContent, /14-й: 1/);
+    assert.match(document.querySelector('summary').textContent, /Завтра: 1/);
     assert.deepEqual([...document.querySelectorAll('summary > span')].map(counter => [
         counter.textContent, counter.classList.contains('fillbars-cec-count-alert')
     ]), [['0', false], ['1', true], ['0', false]]);

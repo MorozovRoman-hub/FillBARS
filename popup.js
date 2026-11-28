@@ -4,7 +4,7 @@
 
 const CONFIG_FILE_NAME = 'fillbars-config.json';
 const DRUG_CATALOG_FILE_NAME = 'drug-catalog-zhvnlp-2025.json';
-const EXTENSION_VERSION = '5.2.76';
+const EXTENSION_VERSION = '5.2.81';
 let CONFIG_TEMPLATES = {};
 let CONFIG_ACTIVE_PROFILE_NAMES = [];
 let CONFIG_RESEARCH_CATALOG = {};
@@ -1870,7 +1870,7 @@ function initCECReminderControls() {
                 status.textContent = 'Отметки КЭК недоступны. Обновите страницу БАРС и повторите проверку.';
                 return;
             }
-            status.textContent = `Текущая страница · проверено ${checked} · 13-й день: ${soon} · 14-й: ${next} · 15-й и далее: ${later}.`
+            status.textContent = `Текущая страница · проверено ${checked} · через 2 дня: ${soon} · завтра: ${next} · сегодня/просрочено: ${later}.`
                 + (unknown ? ` Строк без данных для расчёта: ${unknown}.` : '')
                 + ' Сроки сверяйте по ЭЛН и решениям КЭК в карте.';
             const granted = await chrome.permissions.contains({ origins: [match] });
@@ -1913,30 +1913,36 @@ function initCECReminderControls() {
 }
 
 async function initPatientMetricsControls(history = false) {
+    const epicrisis = history === 'epicrisis';
     const repeat = history === 'reminder';
-    const checkbox = document.getElementById(repeat ? 'labRepeatEnabled' : history ? 'historyMetricsEnabled' : 'patientMetricsEnabled');
-    const status = document.getElementById(repeat ? 'labRepeatStatus' : history ? 'historyMetricsStatus' : 'patientMetricsStatus');
-    const daysInput = repeat && document.getElementById('labRepeatDays');
+    const checkbox = document.getElementById(epicrisis ? 'epicrisisEnabled' : repeat ? 'labRepeatEnabled' : history ? 'historyMetricsEnabled' : 'patientMetricsEnabled');
+    const status = document.getElementById(epicrisis ? 'epicrisisStatus' : repeat ? 'labRepeatStatus' : history ? 'historyMetricsStatus' : 'patientMetricsStatus');
+    const daysInput = (repeat || epicrisis) && document.getElementById(epicrisis ? 'epicrisisDays' : 'labRepeatDays');
     let enabled = false;
     try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) return;
         const url = new URL(tab.url);
         const match = `${url.protocol}//${url.hostname}/*`;
-        const key = `fillbars-${repeat ? 'lab-repeat' : history ? 'history-metrics' : 'patient-metrics'}:${match}`;
-        const daysKey = `fillbars-lab-repeat-days:${match}`;
-        const id = `patient-metrics-${Array.from(new TextEncoder().encode(match), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+        const key = `fillbars-${epicrisis ? 'epicrisis-enabled' : repeat ? 'lab-repeat' : history ? 'history-metrics' : 'patient-metrics'}:${match}`;
+        const daysKey = `fillbars-${epicrisis ? 'epicrisis-days' : 'lab-repeat-days'}:${match}`;
+        const id = `${epicrisis ? 'cec' : 'patient-metrics'}-${Array.from(new TextEncoder().encode(match), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+        const files = epicrisis ? ['cec-reminders.js'] : ['patient-metrics-bridge.js'];
         const target = { tabId: tab.id, allFrames: true };
         const { [key]: saved } = await chrome.storage.local.get(key);
-        enabled = saved === true;
-        if (!enabled) {
+        enabled = epicrisis && saved === undefined
+            ? (await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length > 0
+            : saved === true;
+        if (!enabled || (epicrisis && saved === undefined)) {
             const frames = await chrome.scripting.executeScript({ target, func: () => !!document.querySelector(
                 '.healing_emp [cmptype="Grid"]:is([name="gridHealingDoctor"], [name="gridDutyDoctor"], [name="gridPatsInObservation"]), '
                 + '.pat_in_dep_healing_emp [cmptype="Grid"][name="GRID_HH"], .hosp_history_new'
             ) });
             if (!frames.some(frame => frame.result)) return;
         }
-        const hint = repeat
+        const hint = epicrisis
+            ? 'Флажок «Э» рядом с номером ИБ появляется только в дни, кратные выбранному числу. День поступления — первый. Написанные документы не проверяются. Настройка не отключает напоминания о КЭК.'
+            : repeat
             ? 'Строка «Повторить анализы!» появится в колонке «Сигнальная информация», когда срок истечёт хотя бы для одного анализа. Даты проверяются отдельно; при наведении видно, какой анализ пора повторить. Если дата результата неизвестна, напоминание по нему не рассчитывается.'
             : history
             ? 'Показатели загрузятся автоматически при открытии истории болезни рядом с сигнальной информацией.'
@@ -1944,9 +1950,9 @@ async function initPatientMetricsControls(history = false) {
         checkbox.checked = enabled;
         checkbox.disabled = false;
         status.textContent = hint;
-        if (repeat) {
+        if (repeat || epicrisis) {
             const savedDays = (await chrome.storage.local.get(daysKey))[daysKey];
-            let days = Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 365 ? savedDays : 7;
+            let days = Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 365 ? savedDays : epicrisis ? 10 : 7;
             daysInput.value = days;
             daysInput.disabled = false;
             daysInput.addEventListener('change', async () => {
@@ -1977,19 +1983,21 @@ async function initPatientMetricsControls(history = false) {
                     if (!(await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length) {
                         await chrome.scripting.registerContentScripts([{
                             id, matches: [match], allFrames: true, persistAcrossSessions: true,
-                            js: ['patient-metrics-bridge.js']
+                            js: files, ...(epicrisis ? { css: ['cec-reminders.css'] } : {})
                         }]);
                     }
                     await chrome.storage.local.set({ [key]: true });
                     enabled = true;
                     try {
-                        await chrome.scripting.executeScript({ target, files: ['patient-metrics-bridge.js'] });
+                        if (epicrisis) await chrome.scripting.insertCSS({ target, files: ['cec-reminders.css'] });
+                        await chrome.scripting.executeScript({ target, files });
                     } catch {
                         status.textContent = 'Настройка включена. Обновите вкладку БАРС.';
                         return;
                     }
                 } else {
-                    await chrome.storage.local.remove(key);
+                    if (epicrisis) await chrome.storage.local.set({ [key]: false });
+                    else await chrome.storage.local.remove(key);
                     enabled = false;
                 }
                 status.textContent = hint;
@@ -3854,6 +3862,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         void initPatientMetricsControls();
         void initPatientMetricsControls(true);
         void initPatientMetricsControls('reminder');
+        void initPatientMetricsControls('epicrisis');
     }
     document.getElementById('settingsToggle').addEventListener('click', openSettingsPanel);
     document.getElementById('closeSettings').addEventListener('click', closeSettingsPanel);
