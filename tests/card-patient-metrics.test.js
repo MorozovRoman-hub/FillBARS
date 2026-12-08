@@ -52,6 +52,52 @@ function labRow({ caseId = '31', dep = '21', hb = '112' } = {}) {
 const constitution = `<row><ANTHROP_NAME>Масса тела</ANTHROP_NAME><A_VALUE>90</A_VALUE><MEAS>кг</MEAS></row>
     <row><ANTHROP_NAME>Рост</ANTHROP_NAME><A_VALUE>170</A_VALUE><MEAS>см</MEAS></row>`;
 
+for (const order of [[0,1,2], [1,2,0], [2,0,1]]) {
+    test(`current normal protein replaces old abnormal result regardless of response order ${order}`, async t => {
+        const values = [
+            ['7001', '26.11.2026 10:00', '60', true],
+            ['7002', '03.12.2026 09:00', '67', false],
+            ['7003', '01.12.2026 12:00', '62', true]
+        ];
+        const rows = order.map(index => {
+            const [source,date,value,abnormal] = values[index];
+            const text = `Белок общий: ${value} г/л`;
+            return `<row><ID>${source}</ID><DISEASECASE>31</DISEASECASE><BIO>Сыворотка крови</BIO>
+                <SVISIT_DATE>${date}</SVISIT_DATE><RES><![CDATA[${abnormal ? `<span style="color:red;">${text}</span>` : text}]]></RES></row>`;
+        }).join('');
+        const {window, update, badge} = setup(t, params => ({DS_ANALYSES: rows, DS_CONSITUTION_SPS: '', pmc: ''})[params.DataSet]);
+        const opened = [];
+        window.openWindow = (...args) => opened.push(args);
+        update(true);
+        await tick();
+        const protein = badge().children[7];
+        assert.equal(protein.textContent, 'об.бел 67');
+        assert.match(protein.title, /03\.12\.2026 09:00/);
+        assert.match(protein.title, /Ранее: 62 от 01\.12\.2026 12:00/);
+        assert.notEqual(protein.style.color, 'rgb(185, 28, 28)');
+        protein.click();
+        assert.equal(opened[0][0].rep_paramDS_IDS, '7002');
+    });
+}
+
+test('all main lab parsers prefer performance time, then registration time and ID without mutating input', t => {
+    const {window} = setup(t, () => '');
+    const api = window.FillBARSKidneyBars;
+    const rows = [
+        {ID:'1', SVISIT_DATE:'03.12.2026 08:00', SREG_DATE:'08.12.2026', RES:'Гемоглобин: 90 г/л; Креатинин: 160 мкмоль/л; Глюкоза: 9 ммоль/л'},
+        {ID:'3', SVISIT_DATE:'03.12.2026 14:00', SREG_DATE:'02.12.2026 12:00', RES:'Гемоглобин: 120 г/л; Креатинин: 100 мкмоль/л; Глюкоза: 5 ммоль/л'},
+        {ID:'2', SVISIT_DATE:'03.12.2026 14:00', SREG_DATE:'02.12.2026 11:00', RES:'Гемоглобин: 110 г/л'},
+        {ID:'999', SVISIT_DATE:'31.02.2026', RES:'Гемоглобин: 999 г/л'}
+    ];
+    const original = JSON.stringify(rows);
+    assert.equal(api.hemoglobinFromRows(rows).hemoglobin, '120');
+    assert.equal(api.creatinineFromRows(rows).creatinine, '100');
+    assert.equal(api.glucoseFromRows(rows).glucose, '5');
+    assert.equal(JSON.stringify(rows), original);
+    const tied = [{...rows[1], ID:'9007199254740993'}, {...rows[1], ID:'9007199254740994'}];
+    assert.equal(api.sortLabRows(tied)[0].ID, '9007199254740994');
+});
+
 function freezeReminderDate(window) {
     const NativeDate = window.Date;
     window.Date = class extends NativeDate {
@@ -293,7 +339,7 @@ test('hover does not invent trends for missing dates, invalid dates, incompatibl
 });
 
 for (const date of ['', '31.02.2026']) {
-    test(`hover suppresses comparisons with an unconfirmed current date: ${date || 'missing'}`, async t => {
+    test(`a dated result takes priority over an unconfirmed date without inventing a trend: ${date || 'missing'}`, async t => {
         const { update, badge } = setup(t, params => ({
             DS_ANALYSES: labRow().replace('10.11.2026', date) + labRow({ hb: '130' }).replace('10.11.2026', '08.11.2026'),
             DS_CONSITUTION_SPS: '', pmc: '<row><SEX>Мужской</SEX><AGE>62</AGE></row>'
@@ -301,7 +347,8 @@ for (const date of ['', '31.02.2026']) {
         update(true);
         await tick();
         assert.doesNotMatch(badge().children[1].title, /Ранее:|Изменение:/);
-        if (!date) assert.match(badge().children[1].title, /Дата результата не указана/);
+        assert.equal(badge().children[1].textContent, 'Hb 130');
+        assert.match(badge().children[1].title, /08\.11\.2026/);
     });
 }
 

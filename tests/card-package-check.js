@@ -12,7 +12,7 @@ assert(fs.existsSync(path.join(root,'images/consent-operation-page-1.png')));
 assert(fs.existsSync(path.join(root,'images/consent-operation-page-2.png')));
 assert.equal(manifest.manifest_version,3);
 assert.equal(manifest.minimum_chrome_version,'109');
-assert.deepEqual(manifest.permissions,['activeTab','scripting','storage']);
+assert.deepEqual(manifest.permissions,['activeTab','scripting','storage','nativeMessaging']);
 assert(!manifest.host_permissions && !manifest.externally_connectable);
 assert.deepEqual(manifest.optional_host_permissions,['https://*/*','http://*/*']);
 for(const asset of [...Object.values(manifest.icons || {}), ...Object.values(manifest.action.default_icon)]){
@@ -22,7 +22,7 @@ for(const asset of [...Object.values(manifest.icons || {}), ...Object.values(man
 for(const file of ['diary-core.js','diary-background.js','diary-bars-adapter.js','diary-hidden-adapter.js','diary-launch.js','diary-window.js','diaries.js','background.js','browser-compat.js','cec-reminders.js','patient-metrics.js','patient-metrics-bridge.js']){
     new vm.Script(fs.readFileSync(path.join(root,file),'utf8'),{filename:file});
 }
-for(const html of ['popup.html','diaries.html']){
+for(const html of ['popup.html','diaries.html','temperature.html']){
     const content=fs.readFileSync(path.join(root,html),'utf8');
     for(const [,src] of content.matchAll(/(?:src|href)="([^"]+)"/g)){
         if(src.startsWith('http')||src.startsWith('#'))continue;

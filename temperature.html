@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Температурный лист · БАРСук</title>
+    <link rel="stylesheet" href="temperature.css">
+    <script src="temperature-core.js" defer></script>
+    <script src="temperature.js" defer></script>
+</head>
+<body>
+    <main>
+        <header>
+            <h1 id="page-title">Температурный лист</h1>
+            <div class="print-actions">
+                <button id="print" type="button" disabled>Распечатать</button>
+                <button id="print-vitals" type="button" hidden disabled>Печать листа регистрации</button>
+                <form id="switch-card-view" action="temperature.html" method="get" hidden>
+                    <input type="hidden" name="card">
+                    <input type="hidden" name="view" value="register">
+                    <button type="submit">Открыть лист регистрации</button>
+                </form>
+            </div>
+        </header>
+        <p id="status" role="status">Подключение…</p>
+        <section id="ward" hidden>
+            <div class="toolbar">
+                <label class="ward-command">Пост
+                    <select id="post"><option value="1">1 · палаты 1–9</option>
+                        <option value="2" selected>2 · палаты 10–18</option>
+                        <option value="3">3 · палаты 19–26</option></select>
+                </label>
+                <label>Дата утренней сдачи <input type="date" id="date" required></label>
+                <button id="load" class="ward-command" type="button">Открыть ведомость</button>
+                <button id="fill-defaults" class="ward-command" type="button" disabled>36,6 °C во все пустые поля</button>
+                <button id="save" class="ward-command" type="button" disabled>Сохранить</button>
+                <button id="show-map" type="button" aria-controls="temperature-map" aria-expanded="false">Температурная карта отделения</button>
+                <button id="refresh-map" type="button" hidden>Обновить карту</button>
+            </div>
+            <details>
+                <summary>Настройки обмена</summary>
+                <div class="toolbar">
+                    <label class="path-label">Сетевая папка
+                        <input id="path" placeholder="\\сервер\отделение\температура" spellcheck="false">
+                    </label>
+                    <label>Порог повышения, °C <input id="threshold" inputmode="decimal" maxlength="4"></label>
+                    <button id="settings" type="button">Сохранить настройки</button>
+                    <button id="check" type="button">Проверить доступ</button>
+                    <label class="overlay-toggle">
+                        <input id="enable" type="checkbox" disabled> Показывать температуру в списках и истории болезни БАРСа
+                    </label>
+                </div>
+            </details>
+            <section id="temperature-map" hidden aria-labelledby="map-title">
+                <h2 id="map-title">Температурная карта отделения</h2>
+                <p id="map-period"></p>
+                <ul class="map-legend" aria-label="Число пациентов с повышением">
+                    <li class="map-normal">0 · по замерам</li>
+                    <li class="map-one">1 пациент</li>
+                    <li class="map-two">2 пациента</li>
+                    <li class="map-many">3 и более</li>
+                    <li class="map-unknown">Нет оценки</li>
+                </ul>
+                <div id="map-posts"></div>
+            </section>
+            <div id="ward-sheet" hidden>
+                <h2 id="ward-title"></h2>
+                <details id="conflict" hidden>
+                    <summary>Сверить с сетевой версией</summary>
+                    <table>
+                        <thead><tr><th>Пациент</th><th>Локально · вечер / утро / режим / объём мочи</th>
+                            <th>В папке · вечер / утро / режим / объём мочи</th></tr></thead>
+                        <tbody id="differences"></tbody>
+                    </table>
+                    <button id="use-network" type="button">Открыть сетевую версию и сохранить черновик отдельно</button>
+                </details>
+                <p class="measurement-hint" id="measurement-hint">Введите три цифры, например 366 → 36,6. При сохранении целое значение дополняется нулём. Для 36,6 также работают галочка и Enter.</p>
+                <table id="patients">
+                    <thead><tr><th>Палата</th><th>Койка</th><th>Пациент</th>
+                        <th id="evening-label">Вечер</th><th id="morning-label">Утро</th><th>Режим</th>
+                        <th class="ward-urine">Суточный объём мочи, мл</th></tr></thead>
+                </table>
+                <p class="signatures">Дежурная медсестра ____________________<br>Дежурный врач _______________________</p>
+                <details id="unassigned" hidden>
+                    <summary id="unassigned-title"></summary>
+                    <ul id="unassigned-list"></ul>
+                </details>
+                <details id="other-posts" hidden>
+                    <summary id="other-posts-title">Пациенты с других постов</summary>
+                    <ul id="other-posts-list"></ul>
+                </details>
+                <dialog id="placement-dialog" aria-labelledby="placement-title">
+                    <form id="placement-form">
+                        <h2 id="placement-title">Изменить палату и койку</h2>
+                        <p id="placement-patient"></p>
+                        <div class="toolbar">
+                            <label>Фактическая палата <input id="placement-room" required maxlength="12"></label>
+                            <label>Койка, если известна <input id="placement-bed" maxlength="40"></label>
+                        </div>
+                        <p id="placement-error" role="status"></p>
+                        <div class="toolbar">
+                            <button id="placement-save" type="submit">Сохранить размещение</button>
+                            <button id="placement-remove" type="button">Удалить из палаты</button>
+                            <button id="placement-cancel" type="button">Отмена</button>
+                        </div>
+                    </form>
+                </dialog>
+            </div>
+        </section>
+        <section id="individual" hidden>
+            <p class="form-number">Температурный график · по бланку №004/у</p>
+            <h2 id="patient-name"></h2>
+            <p id="patient-reference"></p>
+            <div id="chart" class="chart"></div>
+            <table><thead><tr><th>Дата</th><th>Утро, °C</th><th>Вечер, °C</th><th>Суточный объём мочи, мл</th></tr></thead>
+                <tbody id="history"></tbody></table>
+        </section>
+        <div id="vitals-register"></div>
+    </main>
+</body>
+</html>

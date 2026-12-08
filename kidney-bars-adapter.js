@@ -93,8 +93,35 @@
         return String(row.RES||'').replace(/<br\s*\/?\s*>/gi,'\n').replace(/<[^>]*>/g,'')
             .replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/\u00a0/g,' ').split(/[;\n]/);
     }
+    function labTime(value){
+        const match=tidy(value).match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+        if(!match)return NaN;
+        const [,day,month,year,hour='0',minute='0',second='0']=match;
+        const date=new Date(+year,+month-1,+day,+hour,+minute,+second);
+        return date.getFullYear()===+year&&date.getMonth()===+month-1&&date.getDate()===+day
+            &&date.getHours()===+hour&&date.getMinutes()===+minute&&date.getSeconds()===+second?+date:NaN;
+    }
+    function sortLabRows(rows){
+        const stamp=row=>{
+            const visit=labTime(row.SVISIT_DATE),registered=labTime(row.SREG_DATE);
+            return Number.isFinite(visit)?visit:Number.isFinite(registered)?registered:-Infinity;
+        };
+        // Native DS_ANALYSES may retain registration order even when visit-date
+        // sorting was requested. Never let response order choose a lab reading.
+        return [...rows].sort((a,b)=>{
+            const primary=stamp(b)-stamp(a);
+            if(primary)return primary;
+            const secondary=(labTime(b.SREG_DATE)||-Infinity)-(labTime(a.SREG_DATE)||-Infinity);
+            if(secondary)return secondary;
+            if(/^\d+$/.test(tidy(a.ID))&&/^\d+$/.test(tidy(b.ID))){
+                const left=BigInt(a.ID),right=BigInt(b.ID);
+                return left<right?1:left>right?-1:0;
+            }
+            return 0;
+        });
+    }
     function creatinineFromRows(rows){
-        for(const row of rows){
+        for(const row of sortLabRows(rows)){
             const raw=String(row.RES||'');
             if(!raw||!/<|креатинин/i.test(raw))continue;
             for(const line of resultLines(row)){
@@ -106,7 +133,7 @@
         return {};
     }
     function hemoglobinFromRows(rows){
-        for(const row of rows){
+        for(const row of sortLabRows(rows)){
             if(!/гемоглобин/i.test(String(row.RES||'')))continue;
             for(const line of resultLines(row)){
                 const match=line.match(/(?:^|\s)гемоглобин\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(г\s*\/\s*л|g\s*\/\s*l|г\s*\/\s*дл|g\s*\/\s*dl)(?=$|\s|[,;])/i);
@@ -116,7 +143,7 @@
         return {};
     }
     function glucoseFromRows(rows){
-        for(const row of rows){
+        for(const row of sortLabRows(rows)){
             if(!/глюкоза/i.test(String(row.RES||'')))continue;
             for(const line of resultLines(row)){
                 if(/глюкоза\s+(?:в\s+)?моч[иеы]/i.test(line))continue;
@@ -194,10 +221,10 @@
         // an active filter or another episode of the same patient's treatment.
         // Read a separate dataset without modifying that window or its filters.
         const allLabs=caseId?await dataset('ArmPatientsInDep/Wrappers/analyses','DS_ANALYSES',
-            ['DISEASECASE','HH_DEP','RES','SERVICE_NAME','SVISIT_DATE','SREG_DATE'],
+            ['ID','DISEASECASE','HH_DEP','RES','SERVICE_NAME','SVISIT_DATE','SREG_DATE'],
             {DISEASECASE:caseId,HH_DEP_ID:''},{_c:'100',_s:'1',_pageNum:'0',
                 '_srt[VISIT_DATE]':'-1','_srt[REG_DATE]':'-2','_srt[ID]':'-3'}):[];
-        const labs=allLabs.filter(row=>tidy(row.DISEASECASE)===caseId);
+        const labs=sortLabRows(allLabs.filter(row=>tidy(row.DISEASECASE)===caseId));
         if(!caseId)data.warnings.push('Не определён текущий случай госпитализации. Анализы не загружены.');
         if(allLabs.length&&!labs.length)data.warnings.push('БАРС не подтвердил принадлежность анализов текущей госпитализации.');
         data.labHistory={creatinine:[],hemoglobin:[],glucose:[]};
@@ -219,6 +246,6 @@
         if(!data.glucose)data.warnings.push('Глюкоза с единицей измерения не найдена среди последних 100 лабораторных направлений.');
         return data;
     }
-    const api={read,createDatasetReader,pageOf,resultLines,creatinineFromRows,hemoglobinFromRows,glucoseFromRows,weightFromRows,heightFromRows};scope.FillBARSKidneyBars=api;
+    const api={read,createDatasetReader,pageOf,resultLines,sortLabRows,creatinineFromRows,hemoglobinFromRows,glucoseFromRows,weightFromRows,heightFromRows};scope.FillBARSKidneyBars=api;
     if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

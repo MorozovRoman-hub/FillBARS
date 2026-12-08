@@ -1,0 +1,121 @@
+:root { font: 15px/1.4 system-ui, sans-serif; color: #172c35; background: #eef3f4; }
+body { margin: 0; }
+main { max-width: 1100px; margin: 26px auto; padding: 22px 28px; background: white; }
+header, .toolbar { display: flex; gap: 14px; align-items: end; flex-wrap: wrap; }
+header { justify-content: space-between; align-items: center; }
+.print-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+h1 { margin: 0; font-size: 28px; }
+h2 { font-size: 20px; }
+#status { min-height: 1.4em; padding: 8px 10px; background: #eaf3f6; }
+#status[data-error] { color: #871b29; background: #fff0f0; }
+label { display: grid; gap: 3px; }
+input, select, button { box-sizing: border-box; padding: 6px 8px; font: inherit; color: inherit; }
+input, select { border: 1px solid #9caeb4; border-radius: 4px; background: white; }
+button { border: 1px solid #42636d; border-radius: 4px; background: #edf6f7; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+#save { background: #1f6270; color: white; }
+details { margin: 16px 0; }
+details .toolbar { margin-top: 8px; }
+summary { cursor: pointer; }
+.path-label { min-width: min(100%, 370px); }
+.overlay-toggle { display: flex; align-items: center; gap: 5px; }
+#threshold, .measurement { width: 7em; }
+.measurement-hint { margin: 0 0 8px; color: #435b64; font-size: .9em; }
+.measurement-entry { display: flex; align-items: center; gap: 5px; }
+.measurement-entry .measurement { width: 5em; }
+.ward-urine input { width: 6em; }
+.measurement::placeholder { color: #52666e; opacity: 1; }
+.measurement-default { padding: 3px 7px; }
+.measurement-default[data-filled] { visibility: hidden; }
+#ward[data-map-open] .ward-command { display: none; }
+#map-period, .map-post-note { color: #435b64; }
+.map-legend { display: flex; padding: 0; gap: 7px; flex-wrap: wrap; list-style: none; }
+.map-legend li { padding: 3px 8px; border: 1px solid var(--map-border); border-radius: 4px; background: var(--map-bg); color: var(--map-fg); }
+.map-post { padding: 13px 15px; margin: 12px 0; border: 1px solid #c1ced1; border-radius: 6px; }
+.map-post h3 { margin: 0 0 9px; font-size: 15px; }
+.map-post-note { margin: 7px 0 0; font-size: .86em; }
+.map-plan { border: 1px solid #b5c5c8; background: #eaf0f0; border-radius: 5px; padding: 5px; }
+.map-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.map-tile, .map-service { box-sizing: border-box; display: grid; align-content: center; justify-items: center; padding: 6px 4px; min-height: 47px; }
+.map-tile { flex: 1 1 64px; border: 1px solid var(--map-border); border-radius: 3px; background: var(--map-bg); color: var(--map-fg); }
+.map-tile strong { font-size: 17px; line-height: 1.05; }
+.map-tile small { font-size: 11px; }
+.map-service { flex: 0 1 84px; background: #dee7e8; color: #40545a; font-size: 11px; text-align: center; }
+.map-bottom .map-service { flex-grow: 1; }
+.map-corridor { display: flex; justify-content: space-between; align-items: center; min-height: 29px; padding: 2px 9px; color: #536871; font-size: 11px; }
+.map-normal { --map-bg: #daf2dc; --map-border: #8cb593; --map-fg: #184d29; }
+.map-one { --map-bg: #fff1ad; --map-border: #c6ad4f; --map-fg: #5c4600; }
+.map-two { --map-bg: #ffd5aa; --map-border: #cf8b45; --map-fg: #6b2e06; }
+.map-many { --map-bg: #f6b6b9; --map-border: #c46169; --map-fg: #6a1220; }
+.map-unknown { --map-bg: #edf0f1; --map-border: #b6c4c8; --map-fg: #40545a; }
+table { width: 100%; border-collapse: collapse; }
+thead th { background: #f2f6f7; }
+th, td { text-align: left; border: 1px solid #a3b0b5; padding: 5px 8px; }
+.ward-room { background: #f2f6f7; vertical-align: middle; }
+td input { max-width: 100%; }
+.ward-patient-actions { display: inline-flex; gap: 4px; }
+.ward-placement { padding: 1px 5px; font-size: .8em; }
+#other-posts-list { padding-inline-start: 22px; }
+#other-posts-list li { margin-block: 6px; }
+#placement-dialog { border: 1px solid #aebcc6; border-radius: 6px; padding: 16px 20px; }
+#placement-dialog h2 { margin-top: 0; }
+#placement-error { color: #991b1b; }
+.open-chart { padding: 1px 5px; font-size: .8em; }
+input[aria-invalid="true"] { border-color: #9d1427; background: #fff1f2; }
+.temperature-out-of-range { background: #fff1f2; }
+.measurement-error { display: block; color: #871b29; font-size: .8em; margin-top: 3px; }
+.measurement-error:empty { display: none; }
+.signatures { line-height: 2; margin-top: 16px; }
+.form-number { text-align: right; }
+.chart { overflow-x: auto; margin: 15px 0; }
+.chart canvas { display: block; margin-bottom: 14px; }
+.print-value { display: none; }
+#vitals-register { display: none; }
+[hidden] { display: none !important; }
+@media screen {
+    .view-vitals-register #vitals-register { display: block; margin-top: 20px; }
+    .view-vitals-register .vitals-page { overflow-x: auto; margin-bottom: 20px; }
+    .view-vitals-register .vitals-page h2 { font-size: 17px; }
+    .view-vitals-register .vitals-page table { table-layout: fixed; min-width: 930px; font-size: 13px; }
+    .view-vitals-register .vitals-page col:first-child { width: 210px; }
+    .view-vitals-register .vitals-page th { font-weight: normal; background: #f2f6f7; }
+    .view-vitals-register .vitals-page td { padding: 3px 1px; text-align: center; }
+    .view-vitals-register .vitals-field { font-weight: 600; }
+}
+@page { size: A4 portrait; margin: 11mm; }
+@page temperature-graph { size: A4 landscape; }
+@page temperature-vitals { size: A4 landscape; margin: 30mm 20mm 15mm; }
+@media print {
+    .ward-placement, #other-posts, #placement-dialog { display: none !important; }
+    body.print-temperature-graph { page: temperature-graph; }
+    body.print-vitals-register { page: temperature-vitals; }
+    body.print-vitals-register main > :not(#vitals-register) { display: none; }
+    body.print-vitals-register #vitals-register { display: block; font: 10pt/1.2 "Times New Roman", serif; }
+    .vitals-page + .vitals-page { break-before: page; }
+    .vitals-page h2 { font: bold 12pt/1.2 "Times New Roman", serif; text-align: center; margin: 0 0 5mm; }
+    .vitals-page p { margin: 0 0 4mm; }
+    .vitals-page table { table-layout: fixed; font-size: 9pt; }
+    .vitals-page col:first-child { width: 43mm; }
+    .vitals-page td, .vitals-page th { padding: .65mm .4mm; border: 1px solid #000; vertical-align: middle; }
+    .vitals-page th { font-weight: normal; }
+    .vitals-page td { text-align: center; height: 4.5mm; }
+    .vitals-page time { display: inline-block; font-size: 8pt; }
+    .vitals-field { display: inline-block; border-bottom: 1px solid #000; min-width: 13mm; padding: 0 1mm; }
+    .vitals-field:first-of-type { min-width: 40mm; }
+    :root, main { background: white; color: black; }
+    main { margin: 0; padding: 0; max-width: none; font-size: 10pt; }
+    #status, button, .toolbar, details, td input, .measurement-hint, .measurement-error { display: none; }
+    .temperature-out-of-range { background: transparent; }
+    #patients .ward-urine { display: none; }
+    .print-value { display: inline; }
+    .chart { overflow: visible; margin: 4mm 0 0; }
+    .chart canvas { width: min(100%, 235mm); height: auto; }
+    .chart canvas + canvas { break-before: page; }
+    .chart canvas { break-inside: avoid; }
+    .form-number, #patient-name, #patient-reference { margin: 2mm 0; }
+    #individual > table { display: none; }
+    h1 { font-size: 18pt; }
+    th, td { padding: 2px 4px; }
+    tr, .signatures { break-inside: avoid; }
+    #patients tbody { break-inside: avoid; }
+}

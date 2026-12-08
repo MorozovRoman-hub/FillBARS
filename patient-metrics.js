@@ -146,7 +146,7 @@
 
     function latest(rows, parser, name) {
         let current;
-        for (const row of rows) {
+        for (const row of parsers.sortLabRows(rows)) {
             const reading = parser([row]);
             if (!reading[name]) continue;
             // Match only the native abnormal span for the selected analyte and value.

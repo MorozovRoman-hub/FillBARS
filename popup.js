@@ -4,7 +4,7 @@
 
 const CONFIG_FILE_NAME = 'fillbars-config.json';
 const DRUG_CATALOG_FILE_NAME = 'drug-catalog-zhvnlp-2025.json';
-const EXTENSION_VERSION = '5.2.81';
+const EXTENSION_VERSION = '5.2.110';
 let CONFIG_TEMPLATES = {};
 let CONFIG_ACTIVE_PROFILE_NAMES = [];
 let CONFIG_RESEARCH_CATALOG = {};
@@ -1910,6 +1910,44 @@ function initCECReminderControls() {
             check.disabled = false;
         }
     });
+}
+
+async function initTemperatureOverlayControl() {
+    const checkbox = document.getElementById('temperatureOverlayEnabled');
+    const status = document.getElementById('temperatureOverlayStatus');
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) return;
+        const call = async (op, args = {}) => {
+            const response = await chrome.runtime.sendMessage({ type: 'fillbars-temperature', op, tabId: tab.id, ...args });
+            if (!response?.ok) throw new Error(response?.error || 'Нет ответа от «БАРСука».');
+            return response.result;
+        };
+        const { match, enabled, hasPath } = await call('overlay-settings');
+        let current = enabled;
+        checkbox.checked = current;
+        checkbox.disabled = !hasPath && !current;
+        status.textContent = hasPath ? 'Температура отображается в колонке «Сигнальная информация».'
+            : 'Сначала сохраните сетевую папку в настройках температурного листа.';
+        checkbox.addEventListener('change', async () => {
+            const next = checkbox.checked;
+            checkbox.disabled = true;
+            try {
+                if (next && !await chrome.permissions.request({ origins: [match] })) {
+                    throw new Error('Доступ к сайту БАРСа не предоставлен.');
+                }
+                current = (await call('set-overlay', { enabled: next })).enabled;
+                status.textContent = current ? 'Показ температуры включён.' : 'Показ температуры выключен.';
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                checkbox.checked = current;
+                checkbox.disabled = !hasPath && !current;
+            }
+        });
+    } catch (error) {
+        status.textContent = error.message;
+    }
 }
 
 async function initPatientMetricsControls(history = false) {
@@ -3823,6 +3861,11 @@ function saveScenarioSettingsFromUi() {
 
 // Заполняем выпадающий список профилями
 document.addEventListener('DOMContentLoaded', async () => {
+    document.getElementById('openTemperature').addEventListener('click', async () => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const search = new URLSearchParams({ tab: String(tab?.id ?? '') });
+        await chrome.tabs.create({ url: chrome.runtime.getURL('temperature.html?' + search) });
+    });
     const loadedManifestVersion = globalThis.chrome?.runtime?.getManifest?.().version || '';
     const versionMismatch = !!loadedManifestVersion && loadedManifestVersion !== EXTENSION_VERSION;
     const versionElement = document.querySelector('.version');
@@ -3859,6 +3902,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (!versionMismatch) {
         initCECReminderControls();
+        void initTemperatureOverlayControl();
         void initPatientMetricsControls();
         void initPatientMetricsControls(true);
         void initPatientMetricsControls('reminder');

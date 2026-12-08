@@ -97,6 +97,14 @@ test('operation consent uses source-derived Word layout for preview and print',(
  assert(frame.srcdoc.includes('1980'));
  assert(!frame.srcdoc.includes('{{fullName}}'));
  assert.equal(w.document.querySelectorAll('.source-print-page').length,0);
+ const additional=w.document.getElementById('additionalInformation');
+ assert.equal(additional.tagName,'TEXTAREA');assert.equal(additional.value,'');
+ assert.match(additional.parentElement.textContent,/Дополнительная информация/);
+ additional.value='Первая строка < &\nВторая строка';additional.dispatchEvent(new w.Event('input'));
+ assert(frame.srcdoc.includes('Первая строка &lt; &amp;\nВторая строка'));
+ const xml=unzipStored(forms.createFile(templates.operationConsent,{...synthetic,additionalInformation:additional.value}))['word/document.xml'].toString();
+ assert(xml.includes('Первая строка &lt; &amp;</w:t><w:br/>'));
+ assert(xml.includes('Вторая строка'));assert(!xml.includes('{{additionalInformation}}'));
  dom.window.close();
 });
 test('new medical forms preserve source pages, scrub example data, and leave clinical judgments manual',()=>{

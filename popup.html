@@ -60,7 +60,7 @@
 
         .app-header {
             display: grid;
-            grid-template-columns: 72px 1fr 72px;
+            grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
             align-items: center;
             min-height: 36px;
             padding-bottom: 8px;
@@ -75,11 +75,16 @@
 
         .header-actions {
             grid-column: 3;
-            display: flex;
+            justify-self: end;
+            display: grid;
+            grid-auto-flow: column;
+            grid-auto-columns: 34px;
             gap: 4px;
         }
 
         .header-settings {
+            display: grid;
+            place-items: center;
             width: 34px;
             height: 34px;
             padding: 0;
@@ -519,9 +524,17 @@
 </head>
 <body>
     <header class="app-header">
-        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">5.2.81</small></h3>
+        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">5.2.110</small></h3>
         <div class="header-actions">
             <button id="cecCheck" class="header-settings header-cec" type="button" title="Проверить сроки КЭК в списке пациентов">КЭК</button>
+            <button id="openTemperature" class="header-settings" type="button" title="Температурный лист" aria-label="Температурный лист">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                    <path d="M9 14.5V5a3 3 0 0 1 6 0v9.5a4.5 4.5 0 1 1-6 0Z"/>
+                    <path d="M12 9v8m5-11h3m-3 4h3"/>
+                    <circle cx="12" cy="18" r="1.25" fill="currentColor" stroke="none"/>
+                </svg>
+            </button>
             <button id="settingsToggle" class="header-settings" type="button" title="Настройки и профили" aria-label="Настройки и профили">⚙</button>
         </div>
     </header>
@@ -625,7 +638,7 @@
     <div id="status" class="status"></div>
     <div class="footer">Все данные обрабатываются локально внутри расширения</div>
     <div class="author">🧠 Идея и разработка: <strong>MorozovRV</strong> и <strong>Bitucckyi VA</strong></div>
-    <div class="version">Версия 5.2.81 | Для медицинских информационных систем</div>
+    <div class="version">Версия 5.2.110 | Для медицинских информационных систем</div>
 
     <div id="settingsPanel" class="panel hidden">
         <div class="panel-header">
@@ -635,6 +648,11 @@
 
         <div class="section">
             <h4>Список пациентов в БАРС</h4>
+            <label class="research-row">
+                <input id="temperatureOverlayEnabled" type="checkbox" disabled>
+                <span>Показывать температуру в списках и истории болезни БАРСа</span>
+            </label>
+            <p id="temperatureOverlayStatus" class="hint" role="status">Откройте список пациентов в БАРС.</p>
             <label class="research-row">
                 <input id="patientMetricsEnabled" type="checkbox" disabled>
                 <span>Включить автоматическое добавление критических параметров в список пациентов</span>
