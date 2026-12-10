@@ -3,10 +3,12 @@
     const core = globalThis.FillBARSTemperatureCore;
     const kind = 'fillbars-temperature';
     const extensionPage = chrome.runtime.getURL('temperature.html');
+    const movementPage = chrome.runtime.getURL('patient-movement.html');
     const popupPage = chrome.runtime.getURL('popup.html');
     const settingsKey = origin => 'temperature-settings:' + origin;
     const overlayKey = origin => 'temperature-overlay:' + origin;
     const natives = 'ru.fillbars.temperature';
+    const defaultDepartments = ['Хирургическое отделение №2 Амурск)', 'Хирургическое отделение №2 ДН СТАЦ Амурск'];
 
     function barsOrigin(value) {
         try {
@@ -40,7 +42,19 @@
 
     async function settings(origin) {
         const key = settingsKey(origin);
-        return (await chrome.storage.local.get(key))[key] || { path: '', threshold: null };
+        const saved = (await chrome.storage.local.get(key))[key] || { path: '', threshold: null };
+        return { ...saved, paths: savedPaths(saved.path, saved.paths),
+            departments: Array.isArray(saved.departments) ? saved.departments : defaultDepartments };
+    }
+
+    function savedPaths(current, history) {
+        const paths = new Map();
+        for (const path of [current, ...(Array.isArray(history) ? history : [])]) {
+            if (typeof path !== 'string' || !path) continue;
+            const key = path.toLowerCase();
+            if (!paths.has(key)) paths.set(key, path);
+        }
+        return [...paths.values()];
     }
 
     async function sendNative(origin, options, operation) {
@@ -222,8 +236,10 @@
         if (sender.id !== chrome.runtime.id) throw new Error('Недоступно.');
         const page = sender.url?.split('?')[0];
         const fromPopup = page === popupPage;
+        const fromMovement = page === movementPage;
+        if (fromMovement && !['roster', 'movement-read', 'movement-write'].includes(message.op)) throw new Error('Недоступно.');
         if (fromPopup && !['overlay-settings', 'set-overlay'].includes(message.op)) throw new Error('Недоступно.');
-        if (page !== extensionPage && !fromPopup) {
+        if (page !== extensionPage && !fromPopup && !fromMovement) {
             const origin = barsOrigin(sender.url);
             const options = await settings(origin);
             if (!options.path || !origin || !sender.tab?.id || await overlayPreference(origin) === false) {
@@ -277,6 +293,22 @@
         const origin = barsOrigin(tab?.url);
         if (!origin) throw new Error('Сначала откройте БАРС и запустите температурный лист из его вкладки.');
         const options = await settings(origin);
+        if (fromMovement && message.op === 'movement-read') {
+            if (!(await sendNative(origin, options, { op: 'probe' })).patientMovementPosts) {
+                throw new Error('Для журнала движения обновите компонент обмена Windows.');
+            }
+            return sendNative(origin, options, { op: 'movement-post-read', date: message.date, post: message.post });
+        }
+        if (fromMovement && message.op === 'movement-write') {
+            const { date, post, revision, baseRevision, previousRevision, command } = message;
+            const bundle = await sendNative(origin, options, { op: 'movement-post-read', date, post });
+            if (bundle.day?.revision === revision) return bundle;
+            if ((bundle.day?.revision ?? null) !== baseRevision || (bundle.previous?.revision ?? null) !== previousRevision) {
+                throw new Error('Журнал обновлён на другом компьютере. Откройте сутки заново и проверьте последнее действие.');
+            }
+            const movement = globalThis.FillBARSPatientMovement.update(bundle, command);
+            return sendNative(origin, options, { op: 'movement-post-write', date, post, revision, baseRevision, previousRevision, movement });
+        }
         if (message.op === 'settings') return { origin, options, overlay: await overlaySettings(origin, options) };
         if (message.op === 'overlay-settings') return overlaySettings(origin, options);
         if (message.op === 'set-overlay') {
@@ -293,7 +325,14 @@
             if (path && !/^\\\\[^\\/]+\\[^\\/]+/.test(path)) throw new Error('Введите сетевой путь вида \\\\сервер\\папка.');
             const threshold = core.parse(message.threshold);
             if (Number.isNaN(threshold)) throw new Error('Введите порог в °C с одним десятичным знаком.');
-            await chrome.storage.local.set({ [settingsKey(origin)]: { path, threshold } });
+            const key = settingsKey(origin);
+            await navigator.locks.request(key, async () => {
+                const previous = await settings(origin);
+                const departments = typeof message.departments === 'string'
+                    ? [...new Set(message.departments.split(',').map(name => name.trim()).filter(Boolean))]
+                    : previous.departments;
+                await chrome.storage.local.set({ [key]: { path, threshold, paths: savedPaths(path, previous.paths), departments } });
+            });
             summaryCache.clear();
             historyCache.clear();
             return {};
@@ -340,9 +379,19 @@
             }, message.view);
         }
         if (message.op === 'roster') {
-            const rosters = await capture(tab.id, null, 'roster');
+            const rosters = await capture(tab.id, null, 'roster', options.departments);
             if (rosters.length !== 1) throw new Error('Откройте один список «Постовая медсестра» с выбранным отделением.');
-            return { patients: rosters[0] };
+            const patients = rosters[0];
+            if (!fromMovement) return { patients };
+            const { post } = message;
+            const { placements } = await sendNative(origin, options, { op: 'read', date: core.day(), post });
+            const assigned = new Map(placements.map(row => [row.id, row.post]));
+            const available = patients.flatMap(row => {
+                const station = assigned.get(row.id) ?? core.station(row.room);
+                if (station === post) return [row];
+                return !station && row.dayCare ? [{ ...row, unassigned: true }] : [];
+            });
+            return { patients: available };
         }
         if (message.op === 'move-ward' || message.op === 'unassign-ward') {
             const { date, post, base, revision, patient } = message;
@@ -354,12 +403,20 @@
         }
         if (['probe', 'read', 'write'].includes(message.op)) {
             const { op, date, post, base, revision, rows } = message;
-            const writeVitals = op === 'write';
-            if (writeVitals && (await sendNative(origin, options, { op: 'probe' })).schema !== 2) {
-                throw new Error('Для сохранения ведомости обновите компонент обмена Windows.');
+            let nativeOp = op;
+            if (op === 'write') {
+                const capabilities = await sendNative(origin, options, { op: 'probe' });
+                if (capabilities.schema !== 2) throw new Error('Для сохранения ведомости обновите компонент обмена Windows.');
+                if (!capabilities.wardProfiles && rows.some(row => row.profile != null)) {
+                    throw new Error('Для сохранения профилей в общей папке обновите компонент обмена Windows.');
+                }
+                if (!capabilities.wardDayCare && rows.some(row => row.dayCare === true)) {
+                    throw new Error('Для сохранения отметок «ДН» в общей папке обновите компонент обмена Windows.');
+                }
+                nativeOp = capabilities.wardProfiles ? 'write-ward-profiles' : 'write-vitals';
             }
             const result = await sendNative(origin, options, {
-                op: writeVitals ? 'write-vitals' : op, date, post, baseRevision: base, revision, rows
+                op: nativeOp, date, post, baseRevision: base, revision, rows
             });
             if (op === 'write') {
                 summaryCache.clear();

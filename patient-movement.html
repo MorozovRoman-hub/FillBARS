@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Журнал движения пациентов · БАРСук</title>
+    <link rel="stylesheet" href="temperature.css">
+    <link rel="stylesheet" href="patient-movement.css">
+    <script src="temperature-core.js" defer></script>
+    <script src="patient-movement-core.js" defer></script>
+    <script src="patient-movement-form.js" defer></script>
+    <script src="patient-movement.js" defer></script>
+</head>
+<body>
+    <main>
+        <header><h1>Журнал движения пациентов</h1></header>
+        <form id="open-day" class="toolbar">
+            <label>Дата утренней сдачи <input id="date" type="date" required></label>
+            <button type="submit">Открыть / обновить сутки</button>
+        </form>
+        <p id="status" role="status">Подключение…</p>
+        <section id="report" hidden>
+            <h2 id="report-title"></h2>
+            <p id="report-source"></p>
+            <form id="zone-form" class="toolbar" hidden>
+                <label>Подтверждённый часовой пояс отделения
+                    <input id="zone" list="zones" placeholder="Например, Asia/Vladivostok" required maxlength="80">
+                    <datalist id="zones">
+                        <option value="Asia/Vladivostok"></option><option value="Etc/GMT-10">UTC+10</option>
+                        <option value="Etc/GMT-11">UTC+11</option>
+                    </datalist>
+                </label>
+                <button type="submit">Задать часовой пояс</button>
+            </form>
+            <div class="movement-table" tabindex="0" role="region" aria-label="Суточная сводка">
+                <table id="summary"><thead></thead><tbody></tbody></table>
+            </div>
+            <section id="issues" hidden>
+                <h3>Расхождения в журнале</h3>
+                <ul id="issues-list"></ul>
+            </section>
+            <details id="roster-details">
+                <summary>Список постовой медсестры БАРСа</summary>
+                <p>Текущий список показывает размещение на этом посту. Его можно использовать для поиска пациента и сверки остатка по фактическому времени событий.</p>
+                <button id="load-roster" type="button">Загрузить текущий список и сверить</button>
+                <p id="roster-status"></p>
+                <ul id="roster-differences"></ul>
+            </details>
+            <section id="edit" hidden>
+                <h3>Добавить запись</h3>
+                <form id="entry-form" class="toolbar">
+                    <label>Вид записи <select id="kind" required></select></label>
+                    <label id="time-field">Фактические дата и время <input id="time" type="datetime-local" required></label>
+                    <label>Госпитализация (HH_ID)
+                        <input id="patient-id" list="known-patients" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" required>
+                        <datalist id="known-patients"></datalist>
+                    </label>
+                    <label>ФИО пациента <input id="name" maxlength="200" required></label>
+                    <label id="profile-field">Профиль <select id="profile"></select></label>
+                    <label id="other-post-field"><span id="other-post-label"></span> <select id="other-post"></select></label>
+                    <button id="add-record" type="submit">Добавить в журнал</button>
+                </form>
+                <details id="initial-entries" hidden>
+                    <summary>Пациенты в начальном составе</summary>
+                    <ul id="initial-list"></ul>
+                </details>
+            </section>
+            <details id="events">
+                <summary id="events-title">Записи журнала</summary>
+                <ul id="events-list"></ul>
+            </details>
+            <label id="plan-operations" hidden>Готовятся к операции по плану
+                <input id="operations-count" type="number" inputmode="numeric" min="0" step="1" required>
+            </label>
+            <form id="confirm-form" hidden>
+                <h3>Подтвердить отчёт</h3>
+                <label>Фамилия сестры поста <input id="signature" required maxlength="100"></label>
+                <label class="movement-check"><input id="checked" type="checkbox" required>
+                    <span id="check-text"></span>
+                </label>
+                <button id="confirm-report" type="submit">Подтвердить сутки</button>
+            </form>
+            <button id="reopen-report" type="button" hidden>Открыть для исправления</button>
+            <form id="google-form" class="toolbar" hidden>
+                <button type="submit">Открыть заполненную Google Форму</button>
+            </form>
+        </section>
+        <dialog id="list-dialog" aria-labelledby="list-title">
+            <h2 id="list-title"></h2>
+            <ul id="list-items"></ul>
+            <form method="dialog"><button>Закрыть</button></form>
+        </dialog>
+        <dialog id="reason-dialog" aria-labelledby="reason-title">
+            <h2 id="reason-title"></h2>
+            <form id="reason-form">
+                <label>Причина <input id="reason" maxlength="300" required></label>
+                <div class="toolbar">
+                    <button type="submit">Сохранить исправление</button>
+                    <button type="button" id="cancel-reason">Отмена</button>
+                </div>
+            </form>
+        </dialog>
+    </main>
+</body>
+</html>

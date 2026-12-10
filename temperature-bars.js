@@ -1,12 +1,15 @@
 (() => {
     'use strict';
-    if (globalThis.FillBARSTemperatureBars) return;
+    // Replace an older adapter left in the page by a previous extension version.
+    const revision = 1;
+    if (globalThis.FillBARSTemperatureBars?.revision === revision) return;
 
     const nurse = '[cmptype="Grid"][name="GRID_HH"]';
     const doctor = '[cmptype="Grid"]:is([name="gridHealingDoctor"], [name="gridDutyDoctor"], [name="gridPatsInObservation"])';
     const historyForm = '.hosp_history_new';
     const signalFields = ['COL_SIGNAL_INFO', 'SIGNAL_INFO'];
     const signalCell = signalFields.flatMap(field => ['column_name', 'cont', 'name'].map(attr => `td[${attr}="${field}"]`)).join(', ');
+    let rosterLoading = false;
     const visible = element => element.getClientRects().length && getComputedStyle(element).visibility === 'visible';
     const id = value => /^\d{1,20}$/.test(String(value ?? '')) &&
         (typeof value !== 'number' || Number.isSafeInteger(value)) ? String(value) : '';
@@ -26,44 +29,184 @@
             admission: row.HH_DATE_IN };
     }
 
-    async function roster() {
+    function requestRows(page, dataset, options) {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('БАРС не ответил на запрос списка.')), 12000);
+            const finish = (callback, value) => { clearTimeout(timer); callback(value); };
+            try {
+                page.requestDataSetData(dataset, options, data => finish(resolve, data),
+                    () => finish(reject, new Error('БАРС не вернул данные списка постовой медсестры.')));
+            } catch (error) {
+                finish(reject, error);
+            }
+        });
+    }
+
+    const departmentName = value => String(value ?? '').normalize('NFC').trim().replace(/\s+/gu, ' ');
+    const departmentKey = value => departmentName(value.replace(/[()]/g, ' ')).replace(/№\s+/gu, '№').toLowerCase();
+
+    async function departmentDirectory(page) {
+        const displayed = page.getDataSet?.('ListDeps', false)?.data;
+        const directory = Array.isArray(displayed) && !displayed.sys_error ? displayed : await requestRows(page, 'ListDeps', {});
+        if (!Array.isArray(directory) || directory.sys_error) throw new Error('Не удалось прочитать отделения из списка постовой медсестры.');
+        return directory;
+    }
+
+    function departmentIds(directory, names) {
+        return new Set(names.map(requested => {
+            const name = departmentName(requested);
+            const exact = directory.filter(row => departmentName(row.DP_NAME) === name);
+            const candidates = exact.length ? exact : directory.filter(row => departmentKey(departmentName(row.DP_NAME)) === departmentKey(name));
+            const matches = [...new Set(candidates.map(row => id(row.ID)).filter(Boolean))];
+            if (matches.length !== 1) {
+                const reason = matches.length ? 'Найдено несколько отделений' : 'Отделение не найдено или недоступно';
+                throw new Error(reason + ' «' + name + '». Проверьте название в настройках ведомости.');
+            }
+            return matches[0];
+        }));
+    }
+
+    function rosterPatient(entry, names) {
+        const name = names.get(entry.department);
+        return name ? { ...entry.patient, dayCare: name.includes('ДН СТАЦ') } : entry.patient;
+    }
+
+    function verifyDepartment(page, expected) {
+        if (id(page.getValue('DEPS')) !== expected || id(page.getVar('DEP_ID')) !== expected) {
+            throw new Error('В БАРСе изменилось отделение во время загрузки. Откройте ведомость заново.');
+        }
+    }
+
+    async function waitForDataset(page, dataset, ready, message) {
+        const deadline = Date.now() + 12000;
+        do {
+            const data = dataset.data;
+            if (ready(data) && !(page.form?.requestsCount > 0)) return data;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        } while (Date.now() < deadline);
+        throw new Error(message);
+    }
+
+    function openDepartment(page, control, department, name) {
+        const pageStack = typeof globalThis.addStackPage === 'function' && typeof globalThis.removeStackPage === 'function';
+        if (pageStack) globalThis.addStackPage(page);
+        try {
+            page.setValue('DEPS', department);
+            if (id(page.getValue('DEPS')) !== department) {
+                throw new Error('БАРС не открыл отделение «' + name + '».');
+            }
+            if (typeof globalThis.execDomEvent === 'function') globalThis.execDomEvent(control, 'onchange');
+            else control.onchange();
+        } finally {
+            if (pageStack) globalThis.removeStackPage();
+        }
+    }
+
+    async function readOpenedDepartment(page, control, dataset, department, name) {
+        const message = 'В БАРСе не обновился список отделения «' + name + '».';
+        const before = await waitForDataset(page, dataset, () => true, message);
+        let snapshot = before;
+        if (id(page.getValue('DEPS')) !== department || id(page.getVar('DEP_ID')) !== department ||
+            !Array.isArray(before) || before.sys_error) {
+            openDepartment(page, control, department, name);
+            snapshot = await waitForDataset(page, dataset, data => Array.isArray(data) && data !== before, message);
+        }
+        verifyDepartment(page, department);
+        if (snapshot.sys_error) throw new Error('БАРС вернул ошибку при обновлении списка отделения «' + name + '».');
+        const count = Number(snapshot.info?.rowcount);
+        if (Number.isSafeInteger(count) && count === snapshot.length) return collectEntries(snapshot);
+        const entries = await readRoster(page, department);
+        const visible = [...collectEntries(snapshot).keys()];
+        if (visible.length && visible.every(value => !entries.has(value))) {
+            throw new Error('Не удалось сверить полученный список с открытым отделением «' + name + '».');
+        }
+        return entries;
+    }
+
+    function collectEntries(result) {
+        const entries = new Map();
+        for (const raw of result) {
+            const patient = normalize(raw);
+            if (patient.id && patient.name) entries.set(patient.id, { patient, department: id(raw.HHD_DEP_ID) });
+        }
+        return entries;
+    }
+
+    async function readRoster(page, department) {
+        const entries = new Map();
+        const pageSize = 50;
+        for (let start = 1; start <= 10001;) {
+            if (department) verifyDepartment(page, department);
+            const result = await requestRows(page, 'DS_HH', { _s: start, _c: pageSize });
+            if (department) verifyDepartment(page, department);
+            if (!Array.isArray(result) || result.sys_error || result.length > pageSize) {
+                throw new Error('БАРС вернул неожиданный формат списка.');
+            }
+            let added = 0;
+            for (const [id, entry] of collectEntries(result)) {
+                if (!entries.has(id)) added++;
+                entries.set(id, entry);
+            }
+            if (result.length && !added) throw new Error('БАРС повторил страницу. Ведомость не сформирована.');
+            const count = Number(result.info?.rowcount);
+            if (Number.isSafeInteger(count) && count >= 0 ? start + result.length > count : result.length < pageSize) {
+                return entries;
+            }
+            if (!result.length) throw new Error('БАРС вернул неполный список. Обновите страницу и повторите.');
+            start += result.length;
+        }
+        throw new Error('Список БАРСа превысил допустимый размер.');
+    }
+
+    async function roster(departments) {
         const grids = listGrids().filter(grid => grid.matches(nurse) && isNurse(grid));
         if (!grids.length) return null;
         if (grids.length > 1) throw new Error('Оставьте открытым один список постовой медсестры.');
         const grid = grids[0];
         const page = globalThis.getPageByDom?.(grid);
         if (typeof page?.requestDataSetData !== 'function') throw new Error('Не удалось прочитать список БАРСа.');
-        const entries = new Map();
-        const pageSize = 50;
-        for (let start = 1; start <= 10001;) {
-            const result = await new Promise((resolve, reject) => {
-                const timer = setTimeout(() => reject(new Error('БАРС не ответил на запрос списка.')), 12000);
-                const finish = (callback, value) => { clearTimeout(timer); callback(value); };
-                page.requestDataSetData('DS_HH', { _s: start, _c: pageSize },
-                    data => finish(resolve, data),
-                    () => finish(reject, new Error('БАРС не вернул список пациентов.')));
-            });
-            if (!Array.isArray(result) || result.length > pageSize) throw new Error('БАРС вернул неожиданный формат списка.');
-            let added = 0;
-            for (const raw of result) {
-                const patient = normalize(raw);
-                if (!patient.id || !patient.name) continue;
-                if (!entries.has(patient.id)) added++;
-                entries.set(patient.id, patient);
-            }
-            if (result.length && !added) throw new Error('БАРС повторил страницу. Ведомость не сформирована.');
-            const count = Number(result.info?.rowcount);
-            if (Number.isSafeInteger(count) && count >= 0 ? start + result.length > count : result.length < pageSize) {
-                const current = rows(grid).map(row => id(row.clone?.data?.HH_ID)).filter(Boolean);
-                if (current.length && current.every(value => !entries.has(value))) {
-                    throw new Error('Не удалось сверить полученный список с открытым отделением.');
-                }
-                return [...entries.values()];
-            }
-            if (!result.length) throw new Error('БАРС вернул неполный список. Обновите страницу и повторите.');
-            start += result.length;
+        if (rosterLoading) throw new Error('Список постовой медсестры уже загружается. Повторите после загрузки.');
+        rosterLoading = true;
+        try {
+            return await readNurseRoster(grid, page, departments);
+        } finally {
+            rosterLoading = false;
         }
-        throw new Error('Список БАРСа превысил допустимый размер.');
+    }
+
+    async function readNurseRoster(grid, page, departments) {
+        if (!departments?.length) {
+            const entries = await readRoster(page);
+            const current = rows(grid).map(row => id(row.clone?.data?.HH_ID)).filter(Boolean);
+            if (current.length && current.every(value => !entries.has(value))) {
+                throw new Error('Не удалось сверить полученный список с открытым отделением.');
+            }
+            const directory = [...entries.values()].some(entry => entry.department)
+                ? await departmentDirectory(page).catch(() => []) : [];
+            const names = new Map(directory.map(row => [id(row.ID), departmentName(row.DP_NAME)]));
+            const active = id(page.getValue?.('DEPS'));
+            if (active && !names.has(active)) names.set(active, departmentName(page.getCaption?.('DEPS')));
+            return [...entries.values()].map(entry => rosterPatient(entry, names));
+        }
+        const directory = await departmentDirectory(page);
+        const selected = departmentIds(directory, departments);
+        const names = new Map(directory.map(row => [id(row.ID), departmentName(row.DP_NAME)]));
+        const control = page.getControlByName?.('DEPS');
+        const dataset = page.getDataSet?.('DS_HH', false);
+        if (typeof control?.onchange !== 'function' || typeof page.getVar !== 'function' ||
+            typeof page.getValue !== 'function' || typeof page.setValue !== 'function' || !dataset) {
+            throw new Error('Не удалось переключить отделение в БАРСе. Переоткройте список постовой медсестры.');
+        }
+        const patients = new Map();
+        for (const department of selected) {
+            const entries = await readOpenedDepartment(page, control, dataset, department, names.get(department));
+            for (const [id, entry] of entries) {
+                if (!entry.department) throw new Error('БАРС не указал отделение пациента. Обновите список постовой медсестры.');
+                if (!selected.has(entry.department)) continue;
+                if (!patients.has(id) || entry.department === department) patients.set(id, rosterPatient(entry, names));
+            }
+        }
+        return [...patients.values()];
     }
 
     function placement(row, grid) {
@@ -177,5 +320,5 @@
         };
     }
 
-    globalThis.FillBARSTemperatureBars = { roster, targets, knownRooms, registrationPatient };
+    globalThis.FillBARSTemperatureBars = { revision, roster, targets, knownRooms, registrationPatient };
 })();

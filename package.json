@@ -1,6 +1,6 @@
 {
   "name": "fillbars-card",
-  "version": "5.2.110",
+  "version": "5.2.121",
   "private": true,
   "description": "Локальные проверки расширения FillBARS Card; сборка для установки не нужна.",
   "scripts": {

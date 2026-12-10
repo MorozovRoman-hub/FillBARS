@@ -18,12 +18,17 @@ details { margin: 16px 0; }
 details .toolbar { margin-top: 8px; }
 summary { cursor: pointer; }
 .path-label { min-width: min(100%, 370px); }
+.path-history-label { width: min(100%, 370px); }
+.path-history-label select { min-width: 0; }
+.department-label { width: min(100%, 620px); }
+.department-label small { color: #435b64; }
 .overlay-toggle { display: flex; align-items: center; gap: 5px; }
 #threshold, .measurement { width: 7em; }
 .measurement-hint { margin: 0 0 8px; color: #435b64; font-size: .9em; }
 .measurement-entry { display: flex; align-items: center; gap: 5px; }
 .measurement-entry .measurement { width: 5em; }
 .ward-urine input { width: 6em; }
+.ward-profile select { width: 100%; }
 .measurement::placeholder { color: #52666e; opacity: 1; }
 .measurement-default { padding: 3px 7px; }
 .measurement-default[data-filled] { visibility: hidden; }
@@ -52,6 +57,7 @@ table { width: 100%; border-collapse: collapse; }
 thead th { background: #f2f6f7; }
 th, td { text-align: left; border: 1px solid #a3b0b5; padding: 5px 8px; }
 .ward-room { background: #f2f6f7; vertical-align: middle; }
+.day-care-mark { color: #15703c; font-weight: 700; margin-inline-end: .35em; }
 td input { max-width: 100%; }
 .ward-patient-actions { display: inline-flex; gap: 4px; }
 .ward-placement { padding: 1px 5px; font-size: .8em; }
@@ -107,6 +113,7 @@ input[aria-invalid="true"] { border-color: #9d1427; background: #fff1f2; }
     #status, button, .toolbar, details, td input, .measurement-hint, .measurement-error { display: none; }
     .temperature-out-of-range { background: transparent; }
     #patients .ward-urine { display: none; }
+    #patients .ward-profile select { display: none; }
     .print-value { display: inline; }
     .chart { overflow: visible; margin: 4mm 0 0; }
     .chart canvas { width: min(100%, 235mm); height: auto; }

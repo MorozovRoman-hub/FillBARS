@@ -1,6 +1,7 @@
 (() => {
     'use strict';
     const core = globalThis.FillBARSTemperatureCore;
+    const profiles = globalThis.FillBARSPatientMovement.profiles;
     const query = new URLSearchParams(location.search);
     const suggestedTemperature = '36,6';
     const { min, max } = core.wardTemperatureLimits;
@@ -8,7 +9,8 @@
     const rangeNotice = 'Вне диапазона ввода ' + temperatureRange + '. Перепроверьте замер.';
     const tabId = Number(query.get('tab'));
     const $ = id => document.getElementById(id);
-    const controls = ['load', 'save', 'post', 'date', 'settings', 'check', 'use-network', 'show-map', 'refresh-map'];
+    const controls = ['load', 'save', 'post', 'date', 'settings', 'check', 'path', 'path-history', 'departments',
+        'use-network', 'show-map', 'refresh-map'];
     let config;
     let current;
     let changed = false;
@@ -46,6 +48,7 @@
         $('fill-defaults').disabled = value || !current?.fields.length;
         for (const field of current?.fields || []) {
             field.evening.disabled = field.morning.disabled = field.mode.disabled = field.urine.disabled = value;
+            field.profile.disabled = value || field.fixedProfile;
         }
         for (const button of $('patients').querySelectorAll('.measurement-default')) {
             button.disabled = value || button.hasAttribute('data-filled');
@@ -310,10 +313,10 @@
                                 throw new Error('Ведомость не отправлена в общую папку. Повторите сохранение перед переносом.');
                             }
                         }
-                        const { id, caseId, cardId } = patient;
+                        const { id, caseId, cardId, dayCare } = patient;
                         const bed = removing ? '' : $('placement-bed').value.trim();
                         await call(removing ? 'unassign-ward' : 'move-ward', { date: sheet.date, post: core.station(patient.room),
-                            base: sheet.layoutRevision, revision: crypto.randomUUID(), patient: { id, caseId, cardId, room, bed } });
+                            base: sheet.layoutRevision, revision: crypto.randomUUID(), patient: { id, caseId, cardId, room, bed, dayCare } });
                     } catch (error) {
                         $('placement-error').textContent = error.message;
                         return;
@@ -347,14 +350,44 @@
         $('other-posts-list').replaceChildren(...others.map(patient => {
             const source = core.station(patient.room);
             const item = document.createElement('li');
+            if (patient.dayCare) item.append(dayCareMark());
             item.append(patient.name + (source ? ' · пост ' + source + ', палата ' + core.roomKey(patient.room) : ' · пост не назначен'),
                 ' ', placementButton(patient));
             return item;
         }));
     }
 
-    function renderWard(patients, previous) {
+    function dayCareMark() {
+        const mark = document.createElement('span');
+        mark.className = 'day-care-mark';
+        mark.textContent = 'ДН';
+        mark.title = 'Дневной стационар';
+        return mark;
+    }
+
+    function profileCell(tr, patient, assigned) {
+        const cell = tr.insertCell();
+        cell.className = 'ward-profile';
+        const select = document.createElement('select');
+        select.setAttribute('aria-label', patient.name + ' · профиль');
+        select.append(new Option('—', ''), ...Object.entries(profiles).map(([code, label]) => new Option(label, code)));
+        const printed = document.createElement('span');
+        printed.className = 'print-value';
+        select.value = Object.hasOwn(profiles, assigned) ? assigned : '';
+        select.toggleAttribute('data-profile-assigned', assigned === '' || Boolean(select.value));
+        printed.textContent = profiles[select.value] || '—';
+        select.addEventListener('change', () => {
+            select.setAttribute('data-profile-assigned', '');
+            printed.textContent = profiles[select.value] || '—';
+            changed = true;
+        });
+        cell.append(select, printed);
+        return select;
+    }
+
+    function renderWard(patients, previous, carriedProfiles) {
         const table = $('patients');
+        const useCurrentDepartment = current.date === core.day();
         for (const body of [...table.tBodies]) body.remove();
         const saved = new Map(previous.map(row => [row.id, row]));
         const roster = new Map(patients.map(patient => [patient.id, patient]));
@@ -389,13 +422,27 @@
                 }
                 tr.insertCell().textContent = bed || '—';
                 const cell = tr.insertCell();
-                cell.textContent = patient.name;
+                const mark = dayCareMark();
+                const name = document.createElement('span');
+                name.textContent = patient.name;
+                cell.append(name);
                 const value = slot => row?.[slot] == null ? '' : core.format(row[slot]);
+                const recordedDayCare = useCurrentDepartment ? patient.dayCare ?? row?.dayCare : row?.dayCare ?? patient.dayCare;
                 const field = { patient,
+                    fixedProfile: recordedDayCare === true,
+                    profile: profileCell(tr, patient, recordedDayCare === true ? 'dayCare' : row?.profile ?? carriedProfiles[patient.id]),
                     evening: inputCell(tr, patient.name + ' · вечер', value('evening'), 'evening', patient.id),
                     morning: inputCell(tr, patient.name + ' · утро', value('morning'), 'morning', patient.id),
                     mode: inputCell(tr, patient.name + ' · режим', row?.mode || '', 'mode'),
                     urine: inputCell(tr, patient.name + ' · суточный объём мочи, мл', row?.urine ?? '', 'urine') };
+                field.dayCare = () => recordedDayCare ?? (field.profile.value === 'dayCare' ? true : undefined);
+                const syncDayCare = () => {
+                    const selected = field.dayCare() === true;
+                    if (selected) name.before(mark);
+                    else mark.remove();
+                };
+                field.profile.addEventListener('change', syncDayCare);
+                syncDayCare();
                 const openDetails = (view, preview) => {
                     const { id, name, room, age, admission, agent, cardId } = patient;
                     void call('open-ward-card', { view, date: current.date, row: { id, name, room, age, admission, agent, cardId,
@@ -449,6 +496,7 @@
         const post = Number($('post').value);
         const date = $('date').value;
         if (!/^(?:19|20)\d{2}-\d{2}-\d{2}$/.test(date)) throw new Error('Выберите дату утренней сдачи.');
+        status('Загружаю ведомость и список пациентов из БАРСа…');
         const scope = 'temperature-ward:' + config.origin + ':' + post + ':' + date;
         const { [scope]: local } = await chrome.storage.local.get(scope);
         let remote, remoteLayout, remoteError, patients, rosterError, legacy = [];
@@ -483,13 +531,16 @@
             roomNineOverrides: new Set(post === 1 ? savedRows.filter(core.isRoomNine).map(row => row.id) : []),
             fields: [] };
         const localNames = new Map(local?.rows.map(row => [row.id, row.name]));
-        renderWard(filtered || [], savedRows.map(row => ({ ...row, name: row.name || localNames.get(row.id) })));
+        renderWard(filtered || [], savedRows.map(row => ({ ...row, name: row.name || localNames.get(row.id) })),
+            remoteLayout?.profiles || {});
         renderOtherPosts(patients || [], post);
         $('unassigned').hidden = !unassigned.length;
         $('unassigned-title').textContent = 'Без палаты / пост не определён · ' + unassigned.length;
         $('unassigned-list').replaceChildren(...unassigned.map(patient => {
             const item = document.createElement('li');
-            item.append(patient.name + (patient.room ? ' · палата ' + patient.room : ' · без палаты'), ' ', placementButton(patient));
+            if (patient.dayCare) item.append(dayCareMark());
+            item.append(patient.name + (patient.room ? ' · палата ' + patient.room : ' · без палаты'),
+                ' ', placementButton(patient));
             return item;
         }));
         $('conflict').hidden = true;
@@ -513,7 +564,7 @@
     function showConflict(draft, remote) {
         const remoteRows = new Map(remote.rows.map(row => [row.id, row]));
         const localRows = new Map(draft.rows.map(row => [row.id, row]));
-        const describe = row => [core.format(row?.evening), core.format(row?.morning), row?.mode || '—',
+        const describe = row => [profiles[row?.profile] || '—', core.format(row?.evening), core.format(row?.morning), row?.mode || '—',
             row?.urine == null ? '—' : row.urine + ' мл'].join(' / ');
         $('differences').replaceChildren();
         for (const id of new Set([...remoteRows.keys(), ...localRows.keys()])) {
@@ -551,7 +602,7 @@
 
     function readRows() {
         let invalid;
-        const rows = current.fields.map(({ patient, evening, morning, mode, urine }) => {
+        const rows = current.fields.map(({ patient, profile, evening, morning, mode, urine, dayCare }) => {
             const values = [evening, morning].map(input => {
                 const value = core.parseWardTemperature(input.value);
                 if (Number.isNaN(value)) {
@@ -571,8 +622,11 @@
                 urine.setAttribute('aria-invalid', 'true');
                 invalid ||= urine;
             }
+            const dayStation = dayCare();
             return { id: patient.id, caseId: patient.caseId || '', cardId: patient.cardId || '',
                 name: patient.name, room: patient.room, bed: patient.bed,
+                ...(profile.hasAttribute('data-profile-assigned') ? { profile: profile.value } : {}),
+                ...(dayStation == null ? {} : { dayCare: dayStation }),
                 evening: values[0], morning: values[1], mode: mode.value.trim(), urine: urineVolume };
         });
         if (invalid) {
@@ -591,7 +645,8 @@
         const formRows = readRows();
         if (!current.fields.length) throw new Error('В ведомости нет пациентов.');
         const placed = new Set(current.placements.map(placement => placement.id));
-        const hasValues = row => row.evening != null || row.morning != null || row.mode || row.urine != null || placed.has(row.id);
+        const hasValues = row => row.evening != null || row.morning != null || row.mode || row.urine != null ||
+            row.profile != null || row.dayCare === true || placed.has(row.id);
         const retained = new Map(current.retained.map(row => [row.id, row]));
         for (const row of formRows) if (hasValues(row)) retained.delete(row.id);
         const rows = [...formRows.filter(row => !retained.has(row.id)), ...retained.values()];
@@ -611,7 +666,7 @@
                 for (const row of rows) if (core.isRoomNine(row) && hasValues(row)) current.roomNineOverrides.add(row.id);
             }
             changed = false;
-            // Save only entered measurements. The local copy keeps the full ward list for offline printing.
+            // Share rows with recorded values or placements. The local copy keeps the full ward list for offline printing.
             if (!config.options.path) {
                 status('Сохранено на этом компьютере. Укажите общую папку для отправки.', true);
                 return;
@@ -899,14 +954,32 @@
         ].filter(Boolean).join(' '), Boolean(card.warning));
     }
 
+    function renderExchangeSettings() {
+        const { path, paths = [], departments = [] } = config.options;
+        const history = $('path-history');
+        $('path').value = path;
+        history.replaceChildren(new Option('Выберите папку', ''), ...paths.map(value => new Option(value, value)));
+        history.value = path;
+        $('path-history-label').hidden = !paths.length;
+        $('departments').value = departments.join(', ');
+    }
+
     async function start() {
         const token = query.get('card');
         if (token) return showCard(token);
         $('ward').hidden = false;
         $('measurement-hint').append(' Диапазон ввода ' + temperatureRange + '.');
         $('date').value = core.day();
+        $('open-movement').onclick = () => {
+            const params = new URLSearchParams({ tab: tabId, date: $('date').value, post: $('post').value });
+            window.open(chrome.runtime.getURL('patient-movement.html') + '?' + params, '_blank', 'noopener');
+        };
         config = await call('settings');
-        $('path').value = config.options.path;
+        renderExchangeSettings();
+        $('path-history').onchange = () => {
+            if ($('path-history').value) $('path').value = $('path-history').value;
+        };
+        $('path').oninput = () => { $('path-history').value = $('path').value; };
         $('threshold').value = config.options.threshold ?? '';
         syncOverlayControl();
         $('load').onclick = () => action(loadWard);
@@ -920,14 +993,15 @@
         $('use-network').onclick = () => action(useNetwork);
         $('settings').onclick = () => action(async () => {
             ensureSaved();
-            await call('configure', { path: $('path').value, threshold: $('threshold').value });
+            await call('configure', { path: $('path').value, threshold: $('threshold').value, departments: $('departments').value });
             const next = await call('settings');
-            if (config.options.path !== next.options.path) {
+            if (config.options.path !== next.options.path || (config.options.departments || []).join(',') !== (next.options.departments || []).join(',')) {
                 current = null;
                 $('ward-sheet').hidden = true;
                 $('print').disabled = true;
             }
             config = next;
+            renderExchangeSettings();
             if (mapOpen) await refreshMap();
             else status('Настройки сохранены.');
         });

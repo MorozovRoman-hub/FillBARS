@@ -28,6 +28,70 @@ async function until(condition) {
     assert.fail('Expected UI state was not reached');
 }
 
+test('настройки сохраняют прошлые папки БАРСа и позволяют вернуться к ним из списка', async () => {
+    const origin = 'https://bars.example';
+    const key = 'temperature-settings:' + origin;
+    const wardUrl = 'chrome-extension://fixture/temperature.html?tab=7';
+    const first = String.raw`\\ELF\BarsTemper`;
+    const second = String.raw`\\ELF\BarsTemperTest`;
+    const store = { [key]: { path: first, threshold: 37.5 } };
+    let handle;
+    const chrome = {
+        runtime: { id: 'fixture', getURL: name => 'chrome-extension://fixture/' + name,
+            onMessage: { addListener: listener => { handle = listener; } } },
+        tabs: { get: async () => ({ id: 7, url: origin }), onRemoved: { addListener() {} } },
+        scripting: { getRegisteredContentScripts: async () => [] },
+        storage: { local: { get: async key => ({ [key]: store[key] }), set: async items => Object.assign(store, items) } }
+    };
+    vm.runInNewContext(source('temperature-background.js'), {
+        chrome, URL, TextEncoder, FillBARSTemperatureCore: core, navigator: { locks: { request: async (_key, job) => job() } }
+    });
+    const { window } = new JSDOM(source('temperature.html'), { url: wardUrl, runScripts: 'outside-only' });
+    window.chrome = {
+        runtime: { sendMessage: message => new Promise(resolve => handle(message, { id: 'fixture', url: wardUrl }, resolve)) },
+        storage: chrome.storage
+    };
+    try {
+        window.eval(source('temperature-core.js'));
+        window.eval(source('patient-movement-core.js'));
+        window.eval(source('temperature.js'));
+        const $ = id => window.document.getElementById(id);
+        const choices = () => [...$('path-history').options].slice(1).map(option => option.value);
+        const save = async () => {
+            $('settings').click();
+            await until(() => !$('settings').disabled);
+        };
+        await until(() => $('status').textContent !== 'Подключение…');
+        assert.equal($('path').value, first, $('status').textContent);
+        assert.deepEqual(choices(), [first]);
+        assert.equal($('departments').value,
+            'Хирургическое отделение №2 Амурск), Хирургическое отделение №2 ДН СТАЦ Амурск');
+        $('path').value = second;
+        $('departments').value = 'Отделение А, Отделение Б, Отделение А';
+        await save();
+        assert.deepEqual(choices(), [second, first]);
+        assert.equal(store[key].threshold, 37.5);
+        assert.deepEqual([...store[key].departments], ['Отделение А', 'Отделение Б']);
+        $('path-history').value = first;
+        $('path-history').dispatchEvent(new window.Event('change'));
+        assert.equal($('path').value, first);
+        assert.equal(store[key].path, second);
+        await save();
+        assert.equal(store[key].path, first);
+        $('path').value = first.toLowerCase();
+        await save();
+        assert.deepEqual(choices(), [first.toLowerCase(), second]);
+        $('path').value = '';
+        $('departments').value = '';
+        await save();
+        assert.equal(store[key].path, '');
+        assert.deepEqual([...store[key].departments], []);
+        assert.deepEqual(choices(), [first.toLowerCase(), second]);
+    } finally {
+        window.close();
+    }
+});
+
 test('граничные палаты и даты смены с переходом через месяц', () => {
     assert.deepEqual(['1', '8', '9', '10', '18', '19', '22', '26', '27', '', 'ОРИТ'].map(core.station),
         [1, 1, 1, 2, 2, 3, 3, 3, 0, 0, 0]);
@@ -158,6 +222,7 @@ test('график №004/у выводит сохранённый объём о
         recordedUrine: [{ date: '2026-11-03', value: 0 }, { date: '2026-11-01', value: 1200 }]
     } }) } };
     window.eval(source('temperature-core.js'));
+    window.eval(source('patient-movement-core.js'));
     window.eval(source('temperature.js'));
     const { document } = window;
     const body = document.getElementById('history');
@@ -207,6 +272,7 @@ test('ЛР открывает экранный бланк с сохранённ�
         printed++;
     };
     window.eval(source('temperature-core.js'));
+    window.eval(source('patient-movement-core.js'));
     window.eval(source('temperature.js'));
     await until(() => document.body.classList.contains('view-vitals-register'));
     const sheet = document.querySelector('.vitals-page table');
@@ -251,6 +317,7 @@ test('печать листа регистрации даёт 18 граф на �
         recordedUrine: [{ date: '2026-11-01', value: 1200 }, { date: '2026-11-20', value: 0 }]
     } }) } };
     window.eval(source('temperature-core.js'));
+    window.eval(source('patient-movement-core.js'));
     window.eval(source('temperature.js'));
     const button = window.document.getElementById('print-vitals');
     await until(() => !button.disabled);
@@ -309,6 +376,151 @@ test('адаптер собирает обе страницы списка и с
     assert.equal(patients.at(-1).bed, '2');
     assert.equal(api.targets()[0].id, '64');
     assert.equal(api.targets()[0].number, '9000');
+});
+
+test('адаптер объединяет два отделения по настройке и исключает связанные записи других отделений', async t => {
+    const { window } = new JSDOM('<div cmptype="Grid" name="GRID_HH"></div>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    window.HTMLElement.prototype.getClientRects = () => [{}];
+    const requests = [];
+    const directory = [
+        { ID: '11', DP_NAME: 'Хирургическое отделение № 2 (Амурск)' },
+        { ID: '12', DP_NAME: 'Хирургическое отделение №2 ДН СТАЦ Амурск' },
+        { ID: '13', DP_NAME: 'Другое отделение ДН' },
+        { ID: '15', DP_NAME: 'Пустое отделение' }
+    ];
+    const patient = (id, dep, room) => ({
+        HH_ID: id, HHD_DEP_ID: dep, PATIENT_FIO: 'Пробный пациент ' + id, BED_CODE: room
+    });
+    const pages = {
+        11: [patient('101', '11', '10/1'), patient('102', '12', '10/2'), patient('103', '13', '15/1')],
+        12: [patient('102', '12', '10/3'), patient('104', '12', '')],
+        13: [patient('103', '13', '15/1')],
+        15: []
+    };
+    let active = '13';
+    let filter = '13';
+    const form = { name: 'ArmPatientsInDep/pat_in_dep_post_nurse', requestsCount: 0 };
+    const snapshot = key => Object.assign(pages[key].slice(0, key === '11' ? 1 : undefined), { info: { rowcount: pages[key].length } });
+    const displayed = { data: snapshot('13') };
+    const stack = [];
+    window.addStackPage = page => stack.push(page);
+    window.removeStackPage = () => stack.pop();
+    window.getPageByDom = () => ({
+        form,
+        getValue: () => active,
+        getVar: () => filter,
+        getDataSet: name => name === 'DS_HH' ? displayed : null,
+        setValue(name, value) {
+            assert.equal(name, 'DEPS');
+            active = value;
+        },
+        getControlByName: () => ({ onchange() {
+            assert.equal(stack.length, 1);
+            filter = active;
+            requests.push(['opened', active]);
+            const loading = active;
+            form.requestsCount++;
+            window.setTimeout(() => {
+                displayed.data = snapshot(loading);
+                form.requestsCount--;
+                requests.push(['ready', loading]);
+            }, 10);
+        } }),
+        requestDataSetData(dataset, parameters, accept) {
+            assert.equal(stack.length, 0);
+            assert.equal(parameters.v1, undefined);
+            assert.equal(form.requestsCount, 0);
+            requests.push([dataset, dataset === 'DS_HH' ? filter : undefined]);
+            if (dataset === 'ListDeps') accept(directory);
+            else accept(pages[filter]);
+        }
+    });
+    const staleAdapter = { roster() { assert.fail('Outdated adapter ran'); } };
+    window.FillBARSTemperatureBars = staleAdapter;
+    window.eval(source('temperature-bars.js'));
+    const api = window.FillBARSTemperatureBars;
+    assert.notEqual(api, staleAdapter);
+    window.eval(source('temperature-bars.js'));
+    assert.equal(window.FillBARSTemperatureBars, api);
+    const departments = ['Хирургическое отделение №2 Амурск)', 'Хирургическое отделение №2 ДН СТАЦ Амурск'];
+    const results = await api.roster(departments);
+    assert.deepEqual(requests, [
+        ['ListDeps', undefined], ['opened', '11'], ['ready', '11'], ['DS_HH', '11'], ['opened', '12'], ['ready', '12']
+    ]);
+    assert.equal(active, '12');
+    assert.deepEqual(Array.from(results, row => [row.id, row.room, row.bed, row.dayCare]), [
+        ['101', '10', '1', false], ['102', '10', '3', true], ['104', '', '', true]
+    ]);
+    requests.length = 0;
+    const alreadyOpen = await api.roster([departments[1]]);
+    assert.equal(alreadyOpen.length, 2);
+    assert.deepEqual(requests, [['ListDeps', undefined]]);
+    requests.length = 0;
+    await assert.rejects(api.roster([departments[0], 'Неизвестное отделение']), /Отделение не найдено/);
+    assert.deepEqual(requests, [['ListDeps', undefined]]);
+    directory.push({ ID: '14', DP_NAME: 'Хирургическое отделение №2 Амурск' });
+    await assert.rejects(api.roster(departments), /Найдено несколько отделений/);
+    const other = await api.roster(['Другое отделение ДН']);
+    assert.equal(other[0].dayCare, false);
+    assert.equal((await api.roster(['Пустое отделение'])).length, 0);
+});
+
+test('пациенты дневного стационара остаются в печатной ведомости с отметкой перед ФИО', async t => {
+    const { window } = new JSDOM(source('temperature.html'), {
+        url: 'https://extension.invalid/temperature.html?tab=7', runScripts: 'outside-only'
+    });
+    t.after(() => window.close());
+    const patients = [
+        { id: '201', name: 'Пробный Дневной', room: '10', bed: '1', dayCare: true },
+        { id: '202', name: 'Пробный Стационарный', room: '10', bed: '2', dayCare: false },
+        { id: '203', name: 'Пробный Второй', room: '10', bed: '3', dayCare: false },
+        { id: '205', name: 'Пробный без палаты', room: '', bed: '', dayCare: true }
+    ];
+    const rows = [
+        { id: '204', name: 'Пробный из архива', room: '11', bed: '1', dayCare: true, morning: 36.6 },
+        { id: '206', name: 'Пробный со старым профилем', room: '12', bed: '1', profile: 'dayCare' }
+    ];
+    window.chrome = {
+        runtime: { async sendMessage(message) {
+            const result = {
+                settings: { origin: 'https://bars.test', options: { path: '' } },
+                roster: { patients },
+                read: { sheet: { revision: 'test', rows } }
+            }[message.op];
+            assert(result, 'Unexpected temperature message');
+            return { ok: true, result };
+        } },
+        storage: { local: { get: async () => ({}) } }
+    };
+    for (const file of ['temperature-core.js', 'patient-movement-core.js', 'temperature.js']) window.eval(source(file));
+    const $ = id => window.document.getElementById(id);
+    await until(() => $('load').onclick);
+    await $('load').onclick();
+    const screen = $('patients');
+    const first = screen.tBodies[0].rows[0];
+    assert.equal(first.querySelector('.day-care-mark').textContent, 'ДН');
+    assert.equal(first.querySelector('.day-care-mark').hidden, false);
+    assert.equal(first.querySelector('.day-care-mark').nextElementSibling.textContent, patients[0].name);
+    assert.equal(first.querySelector('.ward-profile select').value, 'dayCare');
+    assert.equal(first.querySelector('.ward-profile select').disabled, true);
+    assert.equal($('unassigned-list').querySelector('.day-care-mark').hidden, false);
+    assert.equal(screen.querySelectorAll('.day-care-mark').length, 3);
+    let printed;
+    window.print = () => {
+        window.dispatchEvent(new window.Event('beforeprint'));
+        printed = [...screen.tBodies].map(body => Array.from(body.rows, row => row.textContent));
+    };
+    $('print').click();
+    assert.equal(printed.length, 3);
+    assert.equal(printed[0].length, 3);
+    assert.equal(first.cells[0].textContent, '10');
+    assert.equal(first.cells[0].rowSpan, 3);
+    assert.match(printed[0][0], /ДНПробный Дневной/);
+    assert.match(printed[0][1], /Пробный Стационарный/);
+    assert.match(printed[1][0], /ДНПробный из архива/);
+    assert.match(printed[2][0], /ДНПробный со старым профилем/);
+    assert.doesNotMatch(source('temperature.css'), /#patients\s*\{[^}]*display:\s*none/);
 });
 
 test('список NEW и история болезни показывают температуру проверенной госпитализации', async t => {
@@ -508,6 +720,7 @@ test('ведомость показывает другие посты по ал�
         } }
     };
     window.eval(source('temperature-core.js'));
+    window.eval(source('patient-movement-core.js'));
     window.eval(source('temperature.js'));
     await until(() => $('load').onclick);
     $('load').click();
@@ -563,7 +776,9 @@ test('удаление из палаты переносит пациента в�
         } else assert.fail(message.op);
         return {ok:true,result};
     }}};
-    window.eval(source('temperature-core.js'));window.eval(source('temperature.js'));
+    window.eval(source('temperature-core.js'));
+    window.eval(source('patient-movement-core.js'));
+    window.eval(source('temperature.js'));
     await until(()=>$('load').onclick);
     $('load').click();await until(()=>$('patients').querySelector('.ward-placement'));
     $('patients').querySelector('.ward-placement').click();
@@ -637,12 +852,14 @@ test('локальная копия сохраняется при сетевом
                         if (message.post === 1) firstPostSheet = sheet;
                         else published = sheet;
                     }
-                    return response({ sheet: (message.post === 1 ? firstPostSheet : published) || null });
+                    return response({ sheet: (message.post === 1 ? firstPostSheet : published) || null,
+                        profiles: { '103': 'entChild' } });
                 }
                 assert.fail('Unexpected operation ' + message.op);
             } }
         };
         window.eval(source('temperature-core.js'));
+        window.eval(source('patient-movement-core.js'));
         window.eval(source('temperature.js'));
         return window;
     }
@@ -657,6 +874,12 @@ test('локальная копия сохраняется при сетевом
     assert.equal(first.cells[0].rowSpan, 2);
     assert.equal(first.cells[1].textContent, '2');
     assert.equal(second.cells[0].textContent, '3');
+    assert.equal(table.tHead.rows[0].cells[3].textContent, 'Профиль');
+    const profile = first.querySelector('.ward-profile select');
+    assert.equal(profile.value, '');
+    profile.value = 'surgeryAdult';
+    profile.dispatchEvent(new window.Event('change'));
+    assert.equal(first.querySelector('.ward-profile .print-value').textContent, 'Хирургия · взрослые');
     assert.match($('unassigned-list').textContent, /без палаты/);
     const input = $('patients').querySelector('input');
     assert.equal(input.placeholder, '36,6');
@@ -726,6 +949,7 @@ test('локальная копия сохраняется при сетевом
     assert.equal(local.rows[0].evening, 38.2);
     assert.equal(local.rows[0].morning, null);
     assert.equal(local.rows[0].urine, 1200);
+    assert.equal(local.rows[0].profile, 'surgeryAdult');
     assert.equal(local.rows[1].evening, 36.6);
     assert.equal(local.rows[1].morning, 36.6);
     assert.equal(local.pending, true);
@@ -737,10 +961,14 @@ test('локальная копия сохраняется при сетевом
     node('load').click();
     await until(() => !node('save').disabled);
     assert.equal(node('patients').querySelector('input').value, '38,2');
+    assert.deepEqual([...node('patients').querySelectorAll('.ward-profile select')].map(select => select.value),
+        ['surgeryAdult', 'entChild']);
     node('save').click();
     await until(() => node('status').textContent.includes('Сохранено в общей папке'));
     assert.equal(published.revision, local.localId);
     assert.equal(published.rows[0].urine, 1200);
+    assert.equal(published.rows[0].profile, 'surgeryAdult');
+    assert.equal(published.rows[1].profile, 'entChild');
     assert.equal(Object.values(store)[0].pending, false);
 
     node('fill-defaults').click();

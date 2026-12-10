@@ -522,5 +522,5 @@ async function restoreBarsListScripts() {
 }
 
 importScripts('diary-core.js', 'diary-background.js', 'diary-window.js');
-importScripts('temperature-core.js', 'temperature-background.js');
+importScripts('temperature-core.js', 'patient-movement-core.js', 'temperature-background.js');
 void restoreBarsListScripts().catch(() => {});

@@ -6,6 +6,7 @@
     <title>Температурный лист · БАРСук</title>
     <link rel="stylesheet" href="temperature.css">
     <script src="temperature-core.js" defer></script>
+    <script src="patient-movement-core.js" defer></script>
     <script src="temperature.js" defer></script>
 </head>
 <body>
@@ -36,12 +37,20 @@
                 <button id="save" class="ward-command" type="button" disabled>Сохранить</button>
                 <button id="show-map" type="button" aria-controls="temperature-map" aria-expanded="false">Температурная карта отделения</button>
                 <button id="refresh-map" type="button" hidden>Обновить карту</button>
+                <button id="open-movement" type="button">Журнал движения пациентов</button>
             </div>
             <details>
                 <summary>Настройки обмена</summary>
                 <div class="toolbar">
                     <label class="path-label">Сетевая папка
                         <input id="path" placeholder="\\сервер\отделение\температура" spellcheck="false">
+                    </label>
+                    <label class="path-history-label" id="path-history-label" hidden>Сохранённые сетевые папки
+                        <select id="path-history"><option value="">Выберите папку</option></select>
+                    </label>
+                    <label class="department-label">Отделения БАРСа через запятую
+                        <input id="departments" spellcheck="false" aria-describedby="department-hint">
+                        <small id="department-hint">Укажите названия из списка «Постовая медсестра». Пустое поле — отделение, выбранное в БАРСе.</small>
                     </label>
                     <label>Порог повышения, °C <input id="threshold" inputmode="decimal" maxlength="4"></label>
                     <button id="settings" type="button">Сохранить настройки</button>
@@ -68,15 +77,15 @@
                 <details id="conflict" hidden>
                     <summary>Сверить с сетевой версией</summary>
                     <table>
-                        <thead><tr><th>Пациент</th><th>Локально · вечер / утро / режим / объём мочи</th>
-                            <th>В папке · вечер / утро / режим / объём мочи</th></tr></thead>
+                        <thead><tr><th>Пациент</th><th>Локально · профиль / вечер / утро / режим / объём мочи</th>
+                            <th>В папке · профиль / вечер / утро / режим / объём мочи</th></tr></thead>
                         <tbody id="differences"></tbody>
                     </table>
                     <button id="use-network" type="button">Открыть сетевую версию и сохранить черновик отдельно</button>
                 </details>
                 <p class="measurement-hint" id="measurement-hint">Введите три цифры, например 366 → 36,6. При сохранении целое значение дополняется нулём. Для 36,6 также работают галочка и Enter.</p>
                 <table id="patients">
-                    <thead><tr><th>Палата</th><th>Койка</th><th>Пациент</th>
+                    <thead><tr><th>Палата</th><th>Койка</th><th>Пациент</th><th>Профиль</th>
                         <th id="evening-label">Вечер</th><th id="morning-label">Утро</th><th>Режим</th>
                         <th class="ward-urine">Суточный объём мочи, мл</th></tr></thead>
                 </table>

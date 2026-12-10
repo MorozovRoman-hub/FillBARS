@@ -20,6 +20,8 @@ RUNTIME_FILES += ['cec-reminders.js', 'cec-reminders.css']
 RUNTIME_FILES += ['patient-metrics.js', 'patient-metrics-bridge.js']
 RUNTIME_FILES += ['temperature.html', 'temperature.css', 'temperature.js', 'temperature-core.js',
                   'temperature-background.js', 'temperature-bars.js', 'temperature-bridge.js']
+RUNTIME_FILES += ['patient-movement.html', 'patient-movement.css', 'patient-movement.js',
+                  'patient-movement-core.js', 'patient-movement-form.js']
 
 
 class References(HTMLParser):

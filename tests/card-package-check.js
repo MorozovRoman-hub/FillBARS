@@ -22,7 +22,7 @@ for(const asset of [...Object.values(manifest.icons || {}), ...Object.values(man
 for(const file of ['diary-core.js','diary-background.js','diary-bars-adapter.js','diary-hidden-adapter.js','diary-launch.js','diary-window.js','diaries.js','background.js','browser-compat.js','cec-reminders.js','patient-metrics.js','patient-metrics-bridge.js']){
     new vm.Script(fs.readFileSync(path.join(root,file),'utf8'),{filename:file});
 }
-for(const html of ['popup.html','diaries.html','temperature.html']){
+for(const html of ['popup.html','diaries.html','temperature.html','patient-movement.html']){
     const content=fs.readFileSync(path.join(root,html),'utf8');
     for(const [,src] of content.matchAll(/(?:src|href)="([^"]+)"/g)){
         if(src.startsWith('http')||src.startsWith('#'))continue;
