@@ -416,6 +416,18 @@ async function handleDiagnosticMessage(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === 'fillbars-open-clinical-tools' || message?.type === 'fillbars-read-clinical-tools') {
+        if (sender.id !== chrome.runtime.id) return false;
+        const operation = message.type === 'fillbars-open-clinical-tools'
+            ? openClinicalTools(sender, message.fromHistory === true) : readClinicalTools(sender);
+        operation.then(result => sendResponse({ ok: true, ...result }), () => sendResponse({ ok: false }));
+        return true;
+    }
+    if (message?.type === 'fillbars-append-clinical-note') {
+        if (sender.id !== chrome.runtime.id) return false;
+        appendClinicalNote(sender, message).then(sendResponse, () => sendResponse({ ok: false }));
+        return true;
+    }
     if (message?.type === 'fillbars-patient-metrics') {
         if (sender.id !== chrome.runtime.id || !sender.tab?.id || !/^https?:\/\//.test(sender.url || '')) return false;
         updatePatientMetrics(sender).then(
@@ -445,6 +457,101 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
 });
+
+const clinicalToolsPage = () => chrome.runtime.getURL('clinical-tools.html');
+
+function clinicalWebOrigin(url) {
+    return /^https?:\/\//i.test(url || '') ? new URL(url).origin : null;
+}
+
+async function openClinicalTools(sender, fromHistory) {
+    const page = new URL(clinicalToolsPage());
+    const fromPopup = sender.url === chrome.runtime.getURL('popup.html');
+    const [tab] = fromPopup ? await chrome.tabs.query({ active: true, currentWindow: true }) : [sender.tab];
+    if (!tab?.id) throw new Error('invalid_clinical_source');
+    const sourceOrigin = clinicalWebOrigin(tab.url);
+    const frameOrigin = fromPopup ? sourceOrigin : clinicalWebOrigin(sender.origin ?? sender.url);
+    if (!frameOrigin) {
+        if (!fromPopup) throw new Error('invalid_clinical_origin');
+        await chrome.tabs.create({ url: page.href, windowId: tab.windowId });
+        return;
+    }
+    // The popup is invoked on the outer tab. The patient card may live in a BARS iframe.
+    if (!fromPopup) page.searchParams.set('origin', frameOrigin);
+    const historyFrame = fromHistory && !fromPopup && Number.isInteger(sender.frameId) && sender.frameId >= 0;
+    if (historyFrame) {
+        page.searchParams.set('frame', String(sender.frameId));
+        if (sender.documentId) page.searchParams.set('document', sender.documentId);
+    }
+    if (sourceOrigin || !historyFrame || !sender.documentId) {
+        page.searchParams.set('source', sourceOrigin || frameOrigin);
+    }
+    await chrome.tabs.create({ url: page.href, openerTabId: tab.id, windowId: tab.windowId });
+}
+
+async function clinicalSource(sender, allowPopup = false) {
+    if (allowPopup && sender.url === chrome.runtime.getURL('popup.html')) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !clinicalWebOrigin(tab.url)) throw new Error('invalid_clinical_source');
+        return { target: { tabId: tab.id, allFrames: true }, origin: null };
+    }
+    const page = new URL(sender.url);
+    if (page.href.split(/[?#]/)[0] !== clinicalToolsPage() || !Number.isInteger(sender.tab?.openerTabId)) {
+        throw new Error('invalid_clinical_page');
+    }
+    const origin = page.searchParams.get('origin');
+    const source = await chrome.tabs.get(sender.tab.openerTabId);
+    const sourceOrigin = page.searchParams.get('source');
+    const documentId = page.searchParams.get('document');
+    const frameId = page.searchParams.get('frame');
+    if (frameId !== null && !/^\d+$/.test(frameId)) throw new Error('invalid_clinical_frame');
+    // A permitted embedded document can be addressed directly when the browser hides the outer tab URL.
+    const pinnedDocument = frameId !== null && documentId && origin;
+    if (sourceOrigin ? clinicalWebOrigin(source.url) !== sourceOrigin : !pinnedDocument) {
+        throw new Error('invalid_clinical_source');
+    }
+    // The browser checks the existing activeTab or site permission when executing these scripts.
+    const target = frameId === null ? { tabId: source.id, allFrames: true }
+        : documentId ? { tabId: source.id, documentIds: [documentId] }
+        : { tabId: source.id, frameIds: [Number(frameId)] };
+    return { target, origin };
+}
+
+async function readClinicalTools(sender) {
+    const { target, origin } = await clinicalSource(sender);
+    await executeScript({ target, world: 'MAIN', files: ['diary-bars-adapter.js', 'kidney-bars-adapter.js'] });
+    const results = await executeScript({ target, world: 'MAIN', args: [origin], func: expectedOrigin => {
+        if (expectedOrigin && globalThis.origin !== expectedOrigin) return null;
+        return globalThis.FillBARSKidneyBars?.read();
+    } });
+    const matches = results.map(item => item.result).filter(result => result?.historyFound);
+    if (matches.length !== 1 || matches[0].error) return { ambiguous: matches.length > 1 || !!matches[0]?.error };
+    const { birthDate, sex, weight, height, clinicalContext, clinicalLabs, clinicalVitals } = matches[0];
+    return { data: { birthDate, sex, weight, height, clinicalContext, clinicalLabs, clinicalVitals } };
+}
+
+async function appendClinicalNote(sender, { historyKey, text }) {
+    if (typeof historyKey !== 'string' || !historyKey || typeof text !== 'string' || !text.trim()) return { ok: false };
+    const { target, origin } = await clinicalSource(sender, true);
+    await executeScript({ target, world: 'MAIN', files: ['diary-bars-adapter.js', 'kidney-bars-adapter.js'] });
+    const checked = await executeScript({ target, world: 'MAIN', args: [origin], func: expectedOrigin => {
+        if (expectedOrigin && globalThis.origin !== expectedOrigin) return null;
+        return globalThis.FillBARSKidneyBars?.readHistoryContext();
+    } });
+    const histories = checked.filter(entry => entry.result?.historyFound);
+    if (histories.length !== 1 || histories[0].result.historyKey !== historyKey) {
+        return { ok: false, message: 'Открытая история отличается от истории, для которой рассчитан результат, или её не удалось проверить.' };
+    }
+    const { frameId, documentId } = histories[0];
+    if (!documentId && !Number.isInteger(frameId)) return { ok: false };
+    const exactTarget = documentId ? { tabId: target.tabId, documentIds: [documentId] } : { tabId: target.tabId, frameIds: [frameId] };
+    const [written] = await executeScript({ target: exactTarget, world: 'MAIN', args: [origin, historyKey, text], func: (expectedOrigin, key, note) => {
+        if (expectedOrigin && globalThis.origin !== expectedOrigin) return null;
+        return globalThis.FillBARSKidneyBars?.appendClinicalNote(key, note);
+    } });
+    const { ok, inserted, alreadyPresent, message } = written?.result || {};
+    return { ok: ok === true, inserted, alreadyPresent, message };
+}
 
 async function updatePatientMetrics(sender) {
     const target = { tabId: sender.tab.id, frameIds: [sender.frameId] };
@@ -496,6 +603,42 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.runtime.onInstalled.addListener(() => { void restoreBarsListScripts().catch(() => {}); });
+
+const clinicalHistoryScriptId = 'fillbars-clinical-history';
+let clinicalHistoryRegistration = Promise.resolve();
+
+function syncClinicalHistory(injectOpenTabs = false) {
+    clinicalHistoryRegistration = clinicalHistoryRegistration.catch(() => {}).then(async () => {
+        if (!chrome.permissions.getAll) return;
+        const { origins = [] } = await chrome.permissions.getAll();
+        const matches = origins.filter(origin => /^https?:\/\/[\w.-]+\/\*$/.test(origin)).sort();
+        const [registered] = await chrome.scripting.getRegisteredContentScripts({ ids: [clinicalHistoryScriptId] });
+        if (!matches.length) {
+            if (registered) await chrome.scripting.unregisterContentScripts({ ids: [clinicalHistoryScriptId] });
+            return;
+        }
+        if (!registered) {
+            await chrome.scripting.registerContentScripts([{
+                id: clinicalHistoryScriptId, matches, allFrames: true, persistAcrossSessions: true, js: ['clinical-history.js']
+            }]);
+        } else if ([...registered.matches].sort().join() !== matches.join()) {
+            await chrome.scripting.updateContentScripts([{ id: clinicalHistoryScriptId, matches }]);
+        }
+        if (injectOpenTabs) {
+            const tabs = await chrome.tabs.query({ url: matches });
+            await Promise.allSettled(tabs.filter(tab => tab.id).map(tab => executeScript({
+                target: { tabId: tab.id, allFrames: true }, files: ['clinical-history.js']
+            })));
+        }
+    });
+    void clinicalHistoryRegistration.catch(() => {});
+}
+
+chrome.runtime.onInstalled.addListener(() => syncClinicalHistory(true));
+chrome.runtime.onStartup.addListener(() => syncClinicalHistory());
+chrome.permissions.onAdded?.addListener(() => syncClinicalHistory(true));
+chrome.permissions.onRemoved?.addListener(() => syncClinicalHistory());
+syncClinicalHistory();
 
 async function restoreBarsListScripts() {
     const settings = await chrome.storage.local.get(null);

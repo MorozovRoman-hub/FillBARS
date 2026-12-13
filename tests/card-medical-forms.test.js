@@ -283,19 +283,38 @@ test('operation examples are editable drafts without source staff or case number
  assert.equal(w.document.getElementById('swabCount').value,'Посчитаны, счёт сходится.');
  assert.match(w.document.getElementById('notice').textContent,/с фактическим подсчётом/);
  const additions=JSON.parse(fs.readFileSync(path.join(root,'scripts/operation-drafts.json'),'utf8'));
- assert.equal(additions.length,6);
+ assert.equal(additions.length,7);
  for(const item of additions){
   const index=catalog.findIndex(entry=>entry.name===item.name);
   assert(index>=0,'Missing operation: '+item.name);
   select.value=String(index);select.dispatchEvent(new w.Event('change'));
   assert.equal(w.document.getElementById('operationName').value,item.name);
   assert.equal(w.document.getElementById('operationDescription').value,item.text);
+  assert.equal(w.document.getElementById('diagnosis').value,synthetic.diagnosis);
+  const draftFields={};
+  for(const [field,value] of Object.entries(item.defaults||{})){
+   const expected=field==='diagnosis'?synthetic.diagnosis:value;
+   assert.equal(w.document.getElementById(field).value,expected);
+   draftFields[field]=expected;
+  }
   assert(w.document.querySelector('#preview').textContent.includes(item.name));
-  const xml=unzipStored(forms.createFile(templates.operationProtocol,{...synthetic,operationName:item.name,operationDescription:item.text}))['word/document.xml'].toString();
+  const xml=unzipStored(forms.createFile(templates.operationProtocol,{...synthetic,...draftFields,operationName:item.name,operationDescription:item.text}))['word/document.xml'].toString();
   assert(xml.includes(item.name));
   for(const paragraph of item.text.split('\n'))assert(xml.includes(paragraph));
+  for(const value of Object.values(draftFields))assert(xml.includes(value));
   assert(item.text.includes('[указать')||item.text.includes('[описать'));
  }
+ const tappIndex=catalog.findIndex(item=>item.name.endsWith('(TAPP)'));
+ const diagnosis=w.document.getElementById('diagnosis');
+ diagnosis.value='';diagnosis.dispatchEvent(new w.Event('input'));
+ select.value=String(tappIndex);select.dispatchEvent(new w.Event('change'));
+ assert.equal(diagnosis.value,catalog[tappIndex].defaults.diagnosis);
+ const bloodLoss=w.document.getElementById('bloodLoss');
+ bloodLoss.value='20';bloodLoss.dispatchEvent(new w.Event('input'));
+ select.value='0';select.dispatchEvent(new w.Event('change'));
+ assert.equal(diagnosis.value,'');
+ assert.equal(w.document.getElementById('postopDiagnosis').value,'');
+ assert.equal(bloodLoss.value,'20');
  dom.window.close();
 });
 test('operation material count remains editable in the Word export',()=>{

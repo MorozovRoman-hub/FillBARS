@@ -92,6 +92,68 @@ test('настройки сохраняют прошлые папки БАРСа
     }
 });
 
+test('журнал текущей смены получает профили и размещение из сегодняшней ведомости', async () => {
+    const origin = 'https://bars.example';
+    const date = '2026-12-14';
+    const previousDate = '2026-12-13';
+    const zone = 'Asia/Vladivostok';
+    const folder = String.raw`\\ELF\BarsTemper`;
+    const previousKey = 'temperature-ward:' + origin + ':1:' + previousDate;
+    const store = {
+        ['temperature-settings:' + origin]: { path: folder },
+        [previousKey]: { path: folder, rows: [{ id: '1', name: 'Пациент из ведомости' }] }
+    };
+    const read = [];
+    let handle;
+    const chrome = {
+        runtime: { id: 'fixture', getURL: name => 'chrome-extension://fixture/' + name,
+            onMessage: { addListener: listener => { handle = listener; } },
+            async sendNativeMessage(_host, request) {
+                read.push(request);
+                if (request.date === date) return { ok: true, sheet: null, placements: [] };
+                return { ok: true,
+                    sheet: { rows: [
+                        { id: '1', room: '1', profile: 'surgeryAdult' },
+                        { id: '2', room: '1', profile: 'urology', morning: 36.6 },
+                        { id: '9', room: '10', profile: 'urology' }
+                    ] },
+                    placements: [{ id: '3', post: 2 }],
+                    profiles: { '2': 'surgeryAdult', '4': 'traumaAdult' } };
+            } },
+        tabs: { get: async () => ({ id: 7, url: origin }), onRemoved: { addListener() {} } },
+        permissions: { contains: async () => true },
+        scripting: { executeScript: async details => details.args ? [{ result: { value: [
+            { id: '2', name: 'Пациент на посту', room: '1' },
+            { id: '3', name: 'Переведён на другой пост', room: '1' },
+            { id: '4', name: 'Пациент с прежним профилем', room: '2' }
+        ] } }] : [] },
+        storage: { local: { get: async key => ({ [key]: store[key] }) } }
+    };
+    const movement = require('../patient-movement-core');
+    vm.runInNewContext(source('temperature-background.js'), {
+        chrome, URL, TextEncoder, setTimeout, clearTimeout, crypto: require('node:crypto').webcrypto,
+        FillBARSTemperatureCore: core,
+        FillBARSPatientMovement: { ...movement, shiftDates: value => movement.shiftDates(value, Date.parse('2026-12-13T08:34Z')) }
+    });
+    const response = await new Promise(resolve => handle(
+        { type: 'fillbars-temperature', op: 'movement-ward', tabId: 7, post: 1, date, zone },
+        { id: 'fixture', url: 'chrome-extension://fixture/patient-movement.html' }, resolve));
+    assert.equal(response.ok, true, response.error);
+    assert.deepEqual(read.map(request => [request.op, request.date, request.post]).sort(),
+        [['read', previousDate, 1], ['read', date, 1]]);
+    assert.deepEqual(JSON.parse(JSON.stringify(response.result)), {
+        previous: [
+            { id: '1', name: 'Пациент из ведомости', profile: 'surgeryAdult' },
+            { id: '2', name: '', profile: 'urology' }
+        ],
+        current: [
+            { id: '2', name: 'Пациент на посту', profile: 'urology' },
+            { id: '4', name: 'Пациент с прежним профилем', profile: 'traumaAdult' }
+        ],
+        live: true
+    });
+});
+
 test('граничные палаты и даты смены с переходом через месяц', () => {
     assert.deepEqual(['1', '8', '9', '10', '18', '19', '22', '26', '27', '', 'ОРИТ'].map(core.station),
         [1, 1, 1, 2, 2, 3, 3, 3, 0, 0, 0]);

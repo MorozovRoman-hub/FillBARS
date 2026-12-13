@@ -153,6 +153,78 @@
         }
         return {};
     }
+    function clinicalLabsFromRows(rows) {
+        const markers = {
+            urea: /^(?:мочевина(?:\s+(?:крови|в\s+сыворотке|в\s+плазме))?)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(ммоль\s*\/\s*л|mmol\s*\/\s*l)(?=$|\s|[,;])/i,
+            whiteCells: /^(?:лейкоциты(?:\s*\(WBC\))?|WBC)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*((?:[xх×*]\s*)?10\s*(?:\^\s*9|9|⁹)\s*\/\s*[лl]|K\s*\/\s*(?:мкл|[µμu]l))(?=$|\s|[,;])/i,
+            neutrophils: /^(?:нейтрофилы(?:\s*\((?:NEUT|NEU)%?\))?(?:\s*%|\s+относительное количество)?|(?:NEUT|NEU)\s*%)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(%)(?=$|\s|[,;])/i,
+            crp: /^(?:с[-‑– ]реактивный белок(?:\s*\(СРБ\))?|СРБ|CRP)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(мг\s*\/\s*л|mg\s*\/\s*l)(?=$|\s|[,;])/i,
+            albumin: /^(?:альбумин(?:\s+(?:крови|в сыворотке))?|albumin)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(г\s*\/\s*л|g\s*\/\s*l)(?=$|\s|[,;])/i,
+            sodium: /^(?:натрий(?:\s+(?:крови|в сыворотке))?|sodium|Na)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(ммоль\s*\/\s*л|mmol\s*\/\s*l)(?=$|\s|[,;])/i,
+            hematocrit: /^(?:гематокрит(?:\s*\(HCT\))?|HCT)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(%)(?=$|\s|[,;])/i,
+            bilirubin: /^(?:билирубин\s+общий|общий\s+билирубин)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(мкмоль\s*\/\s*л|[µμu]mol\s*\/\s*l)(?=$|\s|[,;])/i,
+            platelets: /^(?:тромбоциты(?:\s*\(PLT\))?|PLT)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*((?:[xх×*]\s*)?10\s*(?:\^\s*9|9|⁹)\s*\/\s*[лl]|K\s*\/\s*(?:мкл|[µμu]l))(?=$|\s|[,;])/i,
+            ph: /^(?:pH|рН)\s+артериальной крови\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*()(?=$|\s|[,;])/i,
+            pao2: /^(?:PaO₂|PaO2|pO2\s+артериальной крови)\s*[:—-]\s*(\d+(?:[,.]\d+)?)\s*(мм\s*рт\.?\s*ст\.?|mmHg)(?=$|\s|[,;])/i
+        };
+        const latest = {};
+        for (const row of sortLabRows(rows)) {
+            const date = [row.SVISIT_DATE, row.SREG_DATE].map(tidy).find(value => Number.isFinite(labTime(value)));
+            if (!date) continue;
+            for (const line of resultLines(row).map(tidy)) {
+                for (const [key, pattern] of Object.entries(markers)) {
+                    if (latest[key]) continue;
+                    const match = line.match(pattern);
+                    if (match) latest[key] = { value: Number(match[1].replace(',', '.')), unit: match[2], date };
+                }
+            }
+        }
+        return latest;
+    }
+    function clinicalVitalsFromDiary(fields) {
+        if (!fields) return {};
+        const date = tidy(fields.VISIT_DATE + ' ' + fields.VISIT_TIME);
+        const timestamp = labTime(date);
+        if (!/\d{1,2}:\d{2}/.test(date) || !Number.isFinite(timestamp) || timestamp > Date.now()) return {};
+        const result = {};
+        const save = (key, value, unit) => { result[key] = { value: Number(value.replace(',', '.')), unit, date }; };
+        const temperature = tidy(fields.TEMPERATURE).match(/^(\d{2}(?:[,.]\d+)?)(?:\s*°\s*[CС])?$/i);
+        const respiration = tidy(fields.THD).match(/^(\d{1,3})(?:\s*(?:(?:дых)?\s*\/\s*мин\.?|в\s+мин\.?))?$/i);
+        const pulse = tidy(fields.THSS).match(/^(\d{1,3})(?:\s*(?:(?:уд)?\s*\/\s*мин\.?|в\s+мин\.?))?$/i);
+        const pressure = tidy(fields.AD).match(/^(\d{1,3})\s*\/\s*(\d{1,3})(?:\s*мм\s*рт\.?\s*ст\.?)?$/i);
+        if (temperature) save('temperature', temperature[1], '°C');
+        if (respiration) save('respiratory', respiration[1], 'в мин.');
+        if (pulse) save('pulse', pulse[1], 'в мин.');
+        if (pressure && Number(pressure[2]) > 0 && Number(pressure[1]) >= Number(pressure[2])) {
+            save('systolic', pressure[1], 'мм рт. ст.');
+            save('diastolic', pressure[2], 'мм рт. ст.');
+        }
+        return result;
+    }
+
+    function clinicalCoreLabs(history) {
+        const conversions = {
+            creatinine: { unit: 'мкмоль/л', scales: { 'мкмоль/л': 1, 'µmol/l': 1, 'μmol/l': 1, 'umol/l': 1, 'ммоль/л': 1000, 'mmol/l': 1000, 'мг/дл': 88.4, 'mg/dl': 88.4 } },
+            hemoglobin: { unit: 'г/л', scales: { 'г/л': 1, 'g/l': 1, 'г/дл': 10, 'g/dl': 10 } },
+            glucose: { unit: 'ммоль/л', scales: { 'ммоль/л': 1, 'mmol/l': 1, 'мг/дл': 1 / 18, 'mg/dl': 1 / 18 } }
+        };
+        const result = {};
+        for (const [marker, { unit, scales }] of Object.entries(conversions)) {
+            const data = (history[marker] || []).map(item => ({
+                value: Number(item.value) * scales[item.unit.toLowerCase()], unit, date: item.date
+            })).filter(item => Number.isFinite(item.value) && Number.isFinite(labTime(item.date)));
+            if (!data.length) continue;
+            result[marker] = data[0];
+            if (marker !== 'creatinine' || !data[0].date.includes(':')) continue;
+            const current = labTime(data[0].date);
+            for (const [key, hours] of [['creatinine48', 48], ['baseline7', 168]]) {
+                const eligible = data.slice(1).filter(item => item.date.includes(':') && labTime(item.date) < current
+                    && current - labTime(item.date) <= hours * 3600000);
+                if (eligible.length) result[key] = eligible.reduce((lowest, item) => item.value < lowest.value ? item : lowest);
+            }
+        }
+        return result;
+    }
     function weightFromRows(rows){
         for(const row of rows){
             const name=tidy(row.ANTHROP_NAME||row.ANTHROP).toLowerCase();
@@ -177,7 +249,7 @@
         }
         return {};
     }
-    async function read({timeout=8000}={}){
+    function findHistory(){
         try{if(scope.frameElement?.hasAttribute('data-fillbars-background')||scope.frameElement?.hasAttribute('data-fillbars-patient-details'))return {historyFound:false};}catch(_){return {historyFound:false};}
         const allHistories=Array.from(scope.document.querySelectorAll('.hosp_history_new')).filter(element=>element.isConnected);
         const visibleHistories=allHistories.filter(element=>{
@@ -191,12 +263,36 @@
         if(!history||!page)return {historyFound:false};
         const ids=['AGENT','PERSMEDCARD','HH_ID'].map(name=>get(page,name));
         if(ids.some(id=>!id))return {historyFound:true,error:'Не загружены идентификаторы истории болезни.'};
+        return { historyFound:true, history, page, ids, historyKey:[...ids,get(page,'DISEASECASE'),get(page,'HH_DEP_ID')].join('|') };
+    }
+    function readHistoryContext(){
+        const {historyFound, historyKey, error}=findHistory();
+        return {historyFound, historyKey, error};
+    }
+    function diaryIdentity(page, history){
+        return { fullName: caption(page, history, 'PAT_FIO'), history: caption(page, history, 'HH_PREF_NUMB') };
+    }
+    function appendClinicalNote(historyKey, text){
+        const found=findHistory();
+        if(!historyKey || found.historyKey !== historyKey) return { ok:false, message:'История болезни сменилась перед вставкой.' };
+        return scope.__FillBARSCardForegroundPage?.execute({
+            action:'appendClinicalNote', text, context:diaryIdentity(found.page, found.history)
+        });
+    }
+    async function read({timeout=8000}={}){
+        const found=findHistory();
+        const {history, page, ids, historyKey: original}=found;
+        if(!history)return found;
         const caseId=get(page,'DISEASECASE');
         const identity=()=>['AGENT','PERSMEDCARD','HH_ID','DISEASECASE','HH_DEP_ID'].map(name=>get(page,name)).join('|');
-        const original=identity();
         const current=()=>history.isConnected&&identity()===original;
         const birthDate=caption(page,history,'PAT_BDATE').match(/\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{2}-\d{2}/)?.[0]||'';
-        const data={historyFound:true,sex:caption(page,history,'PAT_SEX')||get(page,'NSEX'),birthDate,warnings:[]};
+        const data={historyFound:true,sex:caption(page,history,'PAT_SEX')||get(page,'NSEX'),birthDate,warnings:[],
+            clinicalContext: {
+                historyKey: original,
+                historyNumber: caption(page, history, 'HH_PREF_NUMB'),
+                icdCode: caption(page,history,'MKB_CLINIC') || caption(page,history,'MKB_DEP') || caption(page,history,'MKB_FINAL')
+            } };
         const reader=createDatasetReader();
         async function dataset(form,name,fields,variables,extras={}){
             if(!current())throw new Error('Пациент изменился во время чтения исследований.');
@@ -225,6 +321,11 @@
             {DISEASECASE:caseId,HH_DEP_ID:''},{_c:'100',_s:'1',_pageNum:'0',
                 '_srt[VISIT_DATE]':'-1','_srt[REG_DATE]':'-2','_srt[ID]':'-3'}):[];
         const labs=sortLabRows(allLabs.filter(row=>tidy(row.DISEASECASE)===caseId));
+        data.clinicalLabs = clinicalLabsFromRows(labs);
+        try {
+            const diary = scope.FillBARSCardAdapter?.create().readOpenVitals(diaryIdentity(page, history));
+            data.clinicalVitals = clinicalVitalsFromDiary(diary);
+        } catch { data.clinicalVitals = {}; } // The opened form may belong to another episode or be incomplete.
         if(!caseId)data.warnings.push('Не определён текущий случай госпитализации. Анализы не загружены.');
         if(allLabs.length&&!labs.length)data.warnings.push('БАРС не подтвердил принадлежность анализов текущей госпитализации.');
         data.labHistory={creatinine:[],hemoglobin:[],glucose:[]};
@@ -235,6 +336,7 @@
             }
         }
         data.labHistoryRowCount=labs.length;
+        Object.assign(data.clinicalLabs, clinicalCoreLabs(data.labHistory));
         Object.assign(data,creatinineFromRows(labs));
         Object.assign(data,hemoglobinFromRows(labs));
         Object.assign(data,glucoseFromRows(labs));
@@ -246,6 +348,6 @@
         if(!data.glucose)data.warnings.push('Глюкоза с единицей измерения не найдена среди последних 100 лабораторных направлений.');
         return data;
     }
-    const api={read,createDatasetReader,pageOf,resultLines,sortLabRows,creatinineFromRows,hemoglobinFromRows,glucoseFromRows,weightFromRows,heightFromRows};scope.FillBARSKidneyBars=api;
+    const api={read,readHistoryContext,appendClinicalNote,createDatasetReader,pageOf,resultLines,sortLabRows,creatinineFromRows,hemoglobinFromRows,glucoseFromRows,weightFromRows,heightFromRows,clinicalLabsFromRows,clinicalVitalsFromDiary,clinicalCoreLabs};scope.FillBARSKidneyBars=api;
     if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

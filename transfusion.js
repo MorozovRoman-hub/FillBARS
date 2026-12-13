@@ -260,6 +260,7 @@
         setValue('patientBirthDate', normalizeDateForInput(patient.birthDate));
         setValue('patientHistoryNumber', patient.historyNumber);
         setValue('department', patient.department);
+        setValue('donorOrganization', 'КГБУЗ "КСПК" Комсомольск-на-Амуре');
         setValue('selectionOrganization', patient.medicalOrganization);
         setValue('transfusionDoctor', patient.doctorName);
         setValue('recipientAbo', patient.bloodGroupAbo);

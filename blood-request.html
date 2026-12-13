@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Заявка на компоненты крови</title>
-    <link rel="stylesheet" href="blood-request.css?v=5.2.121">
+    <link rel="stylesheet" href="blood-request.css?v=6.2.22">
 </head>
 <body>
     <div class="request-actions" aria-label="Действия с заявкой">
@@ -55,16 +55,6 @@
                 <textarea id="diagnosis" data-user-field rows="2"></textarea>
             </label>
 
-            <label class="stacked-field indication-field">
-                <span>Показания к переливанию</span>
-                <select id="indication" data-user-field>
-                    <option value=""></option>
-                    <option>Восполнение объема циркулирующих эритроцитов</option>
-                    <option>Восполнение факторов свертывания крови</option>
-                </select>
-                <output id="indicationPrintValue" class="print-select-value" aria-hidden="true"></output>
-            </label>
-
             <div class="lab-line" aria-label="Лабораторные показатели">
                 <div class="line-field"><label for="hemoglobin">Гемоглобин</label><input id="hemoglobin" data-user-field type="text"></div>
                 <div class="line-field"><label for="hematocrit">Гематокрит</label><input id="hematocrit" data-user-field type="text"></div>
@@ -72,26 +62,43 @@
                 <div class="line-field"><label for="inr">МНО</label><input id="inr" data-user-field type="text"></div>
             </div>
 
-            <div class="medium-line">
-                <label class="stacked-field medium-name">
-                    <span>Наименование трансфузионной среды</span>
-                    <select id="componentName" data-user-field>
-                        <option value=""></option>
-                        <option>Эритроцитсодержащий компонент</option>
-                        <option>Эритроцитарная взвесь</option>
-                        <option>Эритроцитарная масса</option>
-                        <option>Свежезамороженная плазма</option>
-                        <option>Концентрат тромбоцитов</option>
-                        <option>Криопреципитат</option>
-                        <option>Альбумин</option>
-                        <option>Другое</option>
-                    </select>
-                    <output id="componentPrintValue" class="print-select-value" aria-hidden="true"></output>
-                </label>
-                <div class="line-field quantity-field">
-                    <label for="componentQuantity">Количество</label>
-                    <input id="componentQuantity" data-user-field type="text" autocomplete="off">
+            <section id="firstComponent" class="request-component" aria-label="Первая трансфузионная среда">
+                <div class="medium-line">
+                    <label class="stacked-field medium-name">
+                        <span>Наименование трансфузионной среды</span>
+                        <select id="componentName" data-user-field>
+                            <option value=""></option>
+                            <option>Эритроцитсодержащий компонент</option>
+                            <option>Эритроцитарная взвесь</option>
+                            <option>Эритроцитарная масса</option>
+                            <option>Свежезамороженная плазма</option>
+                            <option>Концентрат тромбоцитов</option>
+                            <option>Криопреципитат</option>
+                            <option>Альбумин</option>
+                            <option>Другое</option>
+                        </select>
+                        <output id="componentPrintValue" class="print-select-value" aria-hidden="true"></output>
+                    </label>
+                    <div class="line-field quantity-field">
+                        <label for="componentQuantity">Количество</label>
+                        <input id="componentQuantity" data-user-field type="text" autocomplete="off">
+                    </div>
                 </div>
+                <label class="stacked-field indication-field">
+                    <span>Показание к переливанию</span>
+                    <select id="indication" data-user-field>
+                        <option value=""></option>
+                        <option>Восполнение объема циркулирующих эритроцитов</option>
+                        <option>Восполнение факторов свертывания крови</option>
+                    </select>
+                    <output id="indicationPrintValue" class="print-select-value" aria-hidden="true"></output>
+                </label>
+            </section>
+
+            <div id="additionalComponents"></div>
+            <div class="component-actions">
+                <button id="addComponent" type="button" aria-controls="additionalComponents">Добавить среду</button>
+                <button id="removeComponent" type="button" aria-controls="additionalComponents" hidden>Убрать последнюю среду</button>
             </div>
 
             <div class="blood-line">
@@ -140,23 +147,23 @@
                         <th>Дата заготовки</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="releaseRows">
                     <tr>
-                        <td><input id="releasedComponent1" data-user-field type="text"></td>
+                        <td><input id="releasedComponent1" data-user-field type="text"><output id="releasedComponentPrint1" class="released-component-print" aria-hidden="true"></output></td>
                         <td><input id="releasedBloodGroup1" data-user-field type="text"></td>
                         <td><input id="releasedContainer1" data-user-field type="text"></td>
                         <td><input id="releasedVolume1" data-user-field type="text"></td>
                         <td><input id="releasedCollectionDate1" data-user-field type="date"></td>
                     </tr>
                     <tr>
-                        <td><input id="releasedComponent2" data-user-field type="text"></td>
+                        <td><input id="releasedComponent2" data-user-field type="text"><output id="releasedComponentPrint2" class="released-component-print" aria-hidden="true"></output></td>
                         <td><input id="releasedBloodGroup2" data-user-field type="text"></td>
                         <td><input id="releasedContainer2" data-user-field type="text"></td>
                         <td><input id="releasedVolume2" data-user-field type="text"></td>
                         <td><input id="releasedCollectionDate2" data-user-field type="date"></td>
                     </tr>
                     <tr>
-                        <td><input id="releasedComponent3" data-user-field type="text"></td>
+                        <td><input id="releasedComponent3" data-user-field type="text"><output id="releasedComponentPrint3" class="released-component-print" aria-hidden="true"></output></td>
                         <td><input id="releasedBloodGroup3" data-user-field type="text"></td>
                         <td><input id="releasedContainer3" data-user-field type="text"></td>
                         <td><input id="releasedVolume3" data-user-field type="text"></td>
@@ -178,6 +185,6 @@
         </section>
     </main>
 
-    <script src="blood-request.js?v=5.2.121"></script>
+    <script src="blood-request.js?v=6.2.22"></script>
 </body>
 </html>

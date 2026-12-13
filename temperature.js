@@ -971,7 +971,8 @@
         $('measurement-hint').append(' Диапазон ввода ' + temperatureRange + '.');
         $('date').value = core.day();
         $('open-movement').onclick = () => {
-            const params = new URLSearchParams({ tab: tabId, date: $('date').value, post: $('post').value });
+            const params = new URLSearchParams({ tab: tabId, post: $('post').value });
+            if ($('date').value && $('date').value !== core.day()) params.set('date', $('date').value);
             window.open(chrome.runtime.getURL('patient-movement.html') + '?' + params, '_blank', 'noopener');
         };
         config = await call('settings');

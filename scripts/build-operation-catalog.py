@@ -42,7 +42,11 @@ def main():
     # Curated additions live outside the generated JS so rebuilding preserves them.
     additions = json.loads((ROOT / 'scripts' / 'operation-drafts.json').read_text(encoding='utf-8'))
     for item in additions:
-        assert set(item) == {'name', 'text'} and len(item['text']) > 100, 'Invalid operation draft'
+        assert {'name', 'text'} <= set(item) <= {'name', 'text', 'defaults'} and len(item['text']) > 100, 'Invalid operation draft'
+        defaults = item.get('defaults', {})
+        assert isinstance(defaults, dict) and defaults.keys() <= {
+            'diagnosis', 'postopDiagnosis', 'anesthesia', 'bloodLoss', 'intraoperativeComplications'
+        } and all(isinstance(value, str) and value.strip() for value in defaults.values()), 'Invalid operation draft defaults'
         if item['name'].casefold() in seen: continue
         seen.add(item['name'].casefold());templates.append(item)
     assert templates, 'No safe operation texts found'

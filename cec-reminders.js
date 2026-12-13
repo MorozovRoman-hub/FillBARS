@@ -313,6 +313,31 @@
         }
 
         const [summary, note, list] = panel.element.children;
+        if (!panel.heading) {
+            panel.heading = document.createElement('span');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'fillbars-clinical-launch';
+            button.textContent = 'f';
+            button.title = 'Шкалы, формулы и классификации';
+            button.setAttribute('aria-label', button.title);
+            button.addEventListener('click', async event => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (button.disabled) return;
+                button.disabled = true;
+                try {
+                    const result = await chrome.runtime.sendMessage({ type: 'fillbars-open-clinical-tools' });
+                    if (!result?.ok) throw new Error('clinical_tab_unavailable');
+                    button.title = button.getAttribute('aria-label');
+                } catch {
+                    button.title = 'Не удалось открыть шкалы. Обновите вкладку БАРС и повторите.';
+                } finally {
+                    button.disabled = false;
+                }
+            });
+            summary.replaceChildren(panel.heading, button);
+        }
         const counts = [
             [' · Сегодня/просрочено: ', totals.later],
             [' · Завтра: ', totals.next],
@@ -320,8 +345,8 @@
         ];
         const title = storageUnavailable ? 'КЭК · отметки недоступны' : 'КЭК · текущая страница';
         const heading = title + counts.map(([label, count]) => label + count).join('');
-        if (summary.textContent !== heading || summary.childElementCount !== counts.length) {
-            summary.replaceChildren(title, ...counts.flatMap(([label, count]) => {
+        if (panel.heading.textContent !== heading || panel.heading.childElementCount !== counts.length) {
+            panel.heading.replaceChildren(title, ...counts.flatMap(([label, count]) => {
                 const value = document.createElement('span');
                 if (count > 0) value.className = 'fillbars-cec-count-alert';
                 value.textContent = count;

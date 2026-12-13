@@ -17,11 +17,14 @@
         <form id="open-day" class="toolbar">
             <label>Дата утренней сдачи <input id="date" type="date" required></label>
             <button type="submit">Открыть / обновить сутки</button>
+            <button id="current-shift" type="button">Текущая смена</button>
+            <button id="finished-shift" type="button">Последние завершённые сутки</button>
         </form>
         <p id="status" role="status">Подключение…</p>
         <section id="report" hidden>
             <h2 id="report-title"></h2>
             <p id="report-source"></p>
+            <button id="start-report" type="button" hidden>Начать отчёт с нуля</button>
             <form id="zone-form" class="toolbar" hidden>
                 <label>Подтверждённый часовой пояс отделения
                     <input id="zone" list="zones" placeholder="Например, Asia/Vladivostok" required maxlength="80">
@@ -39,18 +42,22 @@
                 <h3>Расхождения в журнале</h3>
                 <ul id="issues-list"></ul>
             </section>
+            <section id="ward-comparison">
+                <h3>Сверка с температурной ведомостью</h3>
+                <p id="ward-comparison-status" role="status"></p>
+            </section>
             <details id="roster-details">
                 <summary>Список постовой медсестры БАРСа</summary>
-                <p>Текущий список показывает размещение на этом посту. Его можно использовать для поиска пациента и сверки остатка по фактическому времени событий.</p>
-                <button id="load-roster" type="button">Загрузить текущий список и сверить</button>
-                <p id="roster-status"></p>
-                <ul id="roster-differences"></ul>
+                <p>Здесь показаны пациенты из БАРСа и результаты сверки с отчётом. Нажмите «Редактировать», чтобы подставить пациента в запись.</p>
+                <button id="load-roster" type="button">Обновить список</button>
+                <p id="roster-status" role="status"></p>
+                <ul id="roster-patients" aria-label="Пациенты поста" hidden></ul>
             </details>
             <section id="edit" hidden>
                 <h3>Добавить запись</h3>
                 <form id="entry-form" class="toolbar">
                     <label>Вид записи <select id="kind" required></select></label>
-                    <label id="time-field">Фактические дата и время <input id="time" type="datetime-local" required></label>
+                    <label id="time-field">Фактические дата и время <input id="time" type="datetime-local" aria-describedby="entry-period" required></label>
                     <label>Госпитализация (HH_ID)
                         <input id="patient-id" list="known-patients" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" required>
                         <datalist id="known-patients"></datalist>
@@ -60,6 +67,8 @@
                     <label id="other-post-field"><span id="other-post-label"></span> <select id="other-post"></select></label>
                     <button id="add-record" type="submit">Добавить в журнал</button>
                 </form>
+                <p id="entry-period" class="movement-hint" hidden></p>
+                <p id="entry-feedback" role="status" hidden></p>
                 <details id="initial-entries" hidden>
                     <summary>Пациенты в начальном составе</summary>
                     <ul id="initial-list"></ul>

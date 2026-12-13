@@ -1,6 +1,12 @@
 (function initializeBloodRequest(globalScope) {
     'use strict';
 
+    const document = globalScope.document;
+    const autoFilled = new WeakMap();
+    const extraComponents = () => document.getElementById('additionalComponents');
+    const releaseRows = () => document.getElementById('releaseRows');
+    const componentSuffix = index => index === 1 ? '' : String(index);
+
     function getPayloadKey() {
         return new URLSearchParams(globalScope.location.search).get('payload') || '';
     }
@@ -57,24 +63,105 @@
         return age >= 0 && age < 130 ? String(age) : '';
     }
 
-    function syncPrintSelectValue(selectId, outputId) {
-        const select = globalScope.document.getElementById(selectId);
+    function syncPrintValue(controlId, outputId) {
+        const control = globalScope.document.getElementById(controlId);
         const output = globalScope.document.getElementById(outputId);
-        if (select && output) {
-            output.textContent = select.value || '';
+        if (control && output) {
+            output.textContent = control.value || '';
         }
     }
 
-    function syncReleasedComponent() {
-        const componentName = globalScope.document.getElementById('componentName')?.value || '';
-        setValue('releasedComponent1', componentName);
-        syncPrintSelectValue('componentName', 'componentPrintValue');
+    function componentIndices() {
+        return [1, ...Array.from(extraComponents()?.children || [], row => Number(row.dataset.releaseIndex))];
+    }
+
+    function syncReleaseField(id, value) {
+        const field = document.getElementById(id);
+        if (field && (!field.value || field.value === autoFilled.get(field))) {
+            field.value = value;
+            autoFilled.set(field, value);
+        }
+    }
+
+    function syncReleasedComponent(index = 1) {
+        const suffix = componentSuffix(index);
+        const componentId = 'componentName' + suffix;
+        const name = document.getElementById(componentId)?.value || '';
+        syncReleaseField('releasedComponent' + index, name);
+        syncPrintValue(componentId, 'componentPrintValue' + suffix);
+        syncBloodGroupForRow(index);
+    }
+
+    function syncBloodGroupForRow(index) {
+        const abo = document.getElementById('recipientAbo')?.value || '';
+        const rh = document.getElementById('recipientRh')?.value || '';
+        const hasComponent = document.getElementById('componentName' + componentSuffix(index))?.value;
+        const bloodGroup = index === 1 || hasComponent ? [abo, rh].filter(Boolean).join(' ') : '';
+        syncReleaseField('releasedBloodGroup' + index, bloodGroup);
     }
 
     function syncReleasedBloodGroup() {
-        const abo = globalScope.document.getElementById('recipientAbo')?.value || '';
-        const rh = globalScope.document.getElementById('recipientRh')?.value || '';
-        setValue('releasedBloodGroup1', [abo, rh].filter(Boolean).join(' '));
+        for (const index of componentIndices()) syncBloodGroupForRow(index);
+    }
+
+    function clearRow(row) {
+        for (const control of row.querySelectorAll('[data-user-field]')) control.value = '';
+        for (const output of row.querySelectorAll('output')) output.textContent = '';
+    }
+
+    function bindComponent(index) {
+        const suffix = componentSuffix(index);
+        document.getElementById('componentName' + suffix)?.addEventListener('change', () => syncReleasedComponent(index));
+        document.getElementById('indication' + suffix)?.addEventListener('change', () => {
+            syncPrintValue('indication' + suffix, 'indicationPrintValue' + suffix);
+        });
+    }
+
+    function addComponent() {
+        const components = extraComponents();
+        const table = releaseRows();
+        let index = (Number(components.lastElementChild?.dataset.releaseIndex) || 1) + 1;
+        // A release row filled separately must not be assigned to a new request item.
+        while (Array.from(table.rows[index - 1]?.querySelectorAll('input') || []).some(input => input.value)) {
+            index += 1;
+        }
+        if (!table.rows[index - 1]) {
+            const release = table.rows[2].cloneNode(true);
+            for (const field of release.querySelectorAll('[id]')) field.id = field.id.replace(/3$/, String(index));
+            clearRow(release);
+            table.append(release);
+        }
+        const component = document.getElementById('firstComponent').cloneNode(true);
+        component.removeAttribute('id');
+        component.dataset.releaseIndex = index;
+        component.setAttribute('aria-label', 'Трансфузионная среда ' + (components.children.length + 2));
+        for (const field of component.querySelectorAll('[id]')) field.id += index;
+        for (const label of component.querySelectorAll('label[for]')) label.htmlFor += index;
+        clearRow(component);
+        components.append(component);
+        bindComponent(index);
+        document.getElementById('removeComponent').hidden = false;
+        document.getElementById('componentName' + index).focus();
+    }
+
+    function removeLastComponent() {
+        const components = extraComponents();
+        const component = components.lastElementChild;
+        if (!component) return;
+
+        const index = Number(component.dataset.releaseIndex);
+        const table = releaseRows();
+        const release = table.rows[index - 1];
+        const fields = Array.from(release.querySelectorAll('input'));
+        const hasManualData = fields.some(field => field.value && field.value !== autoFilled.get(field));
+        if (!hasManualData) {
+            clearRow(release);
+            if (index > 3 && release === table.lastElementChild) release.remove();
+        }
+        for (const field of fields) autoFilled.delete(field);
+        component.remove();
+        document.getElementById('removeComponent').hidden = !components.children.length;
+        document.getElementById('addComponent').focus();
     }
 
     function dateToPrint(value) {
@@ -87,6 +174,15 @@
     }
 
     function preparePrintControls() {
+        for (const index of componentIndices()) {
+            const suffix = componentSuffix(index);
+            syncPrintValue('componentName' + suffix, 'componentPrintValue' + suffix);
+            syncPrintValue('indication' + suffix, 'indicationPrintValue' + suffix);
+        }
+        const releaseCount = releaseRows()?.rows.length || 3;
+        for (let index = 1; index <= releaseCount; index += 1) {
+            syncPrintValue('releasedComponent' + index, 'releasedComponentPrint' + index);
+        }
         for (const control of globalScope.document.querySelectorAll('input[type="date"]')) {
             control.dataset.originalInputType = control.type;
             control.dataset.originalInputValue = control.value;
@@ -123,9 +219,8 @@
         setValue('recipientRh', patient.bloodGroupRh);
         setValue('patientAge', calculateAge(birthDate, requestDate));
         setValue('requestDate', requestDate);
-        syncPrintSelectValue('indication', 'indicationPrintValue');
-        syncReleasedComponent();
-        syncReleasedBloodGroup();
+        syncPrintValue('indication', 'indicationPrintValue');
+        for (const index of componentIndices()) syncReleasedComponent(index);
         globalScope.document.getElementById('payloadWarning')?.classList.toggle('hidden', !!payload);
     }
 
@@ -133,6 +228,11 @@
         for (const control of globalScope.document.querySelectorAll('[data-user-field]')) {
             control.value = '';
         }
+        extraComponents()?.replaceChildren();
+        const table = releaseRows();
+        while (table && table.rows.length > 3) table.deleteRow(-1);
+        const remove = document.getElementById('removeComponent');
+        if (remove) remove.hidden = true;
         render(payload);
     }
 
@@ -150,12 +250,11 @@
 
     globalScope.document.addEventListener('DOMContentLoaded', () => {
         const payload = readPayload();
+        document.getElementById('addComponent')?.addEventListener('click', addComponent);
+        document.getElementById('removeComponent')?.addEventListener('click', removeLastComponent);
         render(payload);
         globalScope.document.getElementById('printButton')?.addEventListener('click', () => globalScope.print());
-        globalScope.document.getElementById('indication')?.addEventListener('change', () => {
-            syncPrintSelectValue('indication', 'indicationPrintValue');
-        });
-        globalScope.document.getElementById('componentName')?.addEventListener('change', syncReleasedComponent);
+        bindComponent(1);
         globalScope.document.getElementById('recipientAbo')?.addEventListener('change', syncReleasedBloodGroup);
         globalScope.document.getElementById('recipientRh')?.addEventListener('change', syncReleasedBloodGroup);
         globalScope.document.getElementById('patientBirthDate')?.addEventListener('change', () => {

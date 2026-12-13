@@ -47,6 +47,44 @@
             departments: Array.isArray(saved.departments) ? saved.departments : defaultDepartments };
     }
 
+    async function movementWard(origin, options, tabId, date, post, zone) {
+        const previousDate = core.offset(date, -1);
+        const read = date => sendNative(origin, options, { op: 'read', date, post });
+        const dates = globalThis.FillBARSPatientMovement.shiftDates(zone);
+        const roster = date === dates.today || date === dates.current
+            ? capture(tabId, null, 'roster', options.departments).then(lists => lists.length === 1 ? lists[0] : null, () => null)
+            : null;
+        const [previous, current, live] = await Promise.all([read(previousDate), read(date), roster]);
+        const snapshot = async (result, date, patients) => {
+            if (!result.sheet && !patients) return null;
+            const key = 'temperature-ward:' + origin + ':' + post + ':' + date;
+            const copy = (await chrome.storage.local.get(key).catch(() => ({})))[key];
+            const names = new Map((copy?.path?.toLowerCase() === options.path.toLowerCase() ? copy.rows || [] : [])
+                .map(row => [row.id, row.name]));
+            const saved = new Map((result.sheet?.rows || []).map(row => [row.id, row]));
+            const placements = new Map((result.placements || []).map(row => [row.id, row.post]));
+            return rowsForPost(patients, saved, names, placements, result.profiles, post);
+        };
+        const liveUsesPrevious = live && dates.today === previousDate;
+        return {
+            previous: await snapshot(previous, previousDate, null),
+            current: await snapshot(liveUsesPrevious ? previous : current, liveUsesPrevious ? previousDate : date, live),
+            live: live !== null
+        };
+    }
+
+    function rowsForPost(patients, saved, names, placements, profiles, post) {
+        return Array.from(patients || saved.values()).flatMap(row => {
+            if ((placements.get(row.id) ?? core.station(row.room)) !== post) return [];
+            const recorded = saved.get(row.id);
+            return [{
+                id: row.id,
+                name: row.name || names.get(row.id) || '',
+                profile: recorded?.profile ?? ((recorded?.dayCare ?? row.dayCare) ? 'dayCare' : profiles?.[row.id]) ?? ''
+            }];
+        });
+    }
+
     function savedPaths(current, history) {
         const paths = new Map();
         for (const path of [current, ...(Array.isArray(history) ? history : [])]) {
@@ -237,7 +275,7 @@
         const page = sender.url?.split('?')[0];
         const fromPopup = page === popupPage;
         const fromMovement = page === movementPage;
-        if (fromMovement && !['roster', 'movement-read', 'movement-write'].includes(message.op)) throw new Error('Недоступно.');
+        if (fromMovement && !['roster', 'movement-read', 'movement-write', 'movement-ward'].includes(message.op)) throw new Error('Недоступно.');
         if (fromPopup && !['overlay-settings', 'set-overlay'].includes(message.op)) throw new Error('Недоступно.');
         if (page !== extensionPage && !fromPopup && !fromMovement) {
             const origin = barsOrigin(sender.url);
@@ -293,6 +331,14 @@
         const origin = barsOrigin(tab?.url);
         if (!origin) throw new Error('Сначала откройте БАРС и запустите температурный лист из его вкладки.');
         const options = await settings(origin);
+        if (fromMovement && message.op === 'movement-ward') {
+            const { date, post, zone } = message;
+            const movement = globalThis.FillBARSPatientMovement;
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || core.offset(date, 0) !== date || !movement.validPost(post)) {
+                throw new Error('Выберите дату и пост.');
+            }
+            return movementWard(origin, options, tab.id, date, post, zone);
+        }
         if (fromMovement && message.op === 'movement-read') {
             if (!(await sendNative(origin, options, { op: 'probe' })).patientMovementPosts) {
                 throw new Error('Для журнала движения обновите компонент обмена Windows.');

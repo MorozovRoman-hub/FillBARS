@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <title>МИС БАРС - назначения</title>
     <link rel="stylesheet" href="lab-trends.css">
+    <link rel="stylesheet" href="clinical-tools.css">
     <style>
         * {
             box-sizing: border-box;
@@ -59,23 +60,23 @@
         }
 
         .app-header {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+            display: flex;
+            flex-wrap: wrap;
             align-items: center;
+            gap: 8px 12px;
             min-height: 36px;
             padding-bottom: 8px;
             border-bottom: 1px solid #d8dee5;
         }
 
         .app-header h3 {
-            grid-column: 2;
+            text-align: left;
             padding: 0;
             border: 0;
         }
 
         .header-actions {
-            grid-column: 3;
-            justify-self: end;
+            margin-left: auto;
             display: grid;
             grid-auto-flow: column;
             grid-auto-columns: 34px;
@@ -102,6 +103,10 @@
         .header-cec {
             font-size: 11px;
             font-weight: 700;
+        }
+
+        .header-clinical {
+            font: italic 700 20px/1 Georgia, serif;
         }
 
         .cec-check-panel {
@@ -524,9 +529,10 @@
 </head>
 <body>
     <header class="app-header">
-        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">5.2.121</small></h3>
+        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">6.2.22</small></h3>
         <div class="header-actions">
             <button id="cecCheck" class="header-settings header-cec" type="button" title="Проверить сроки КЭК в списке пациентов">КЭК</button>
+            <button id="openClinicalTools" class="header-settings header-clinical" type="button" title="Шкалы, формулы и классификации" aria-label="Шкалы, формулы и классификации">f</button>
             <button id="openTemperature" class="header-settings" type="button" title="Температурный лист" aria-label="Температурный лист">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -627,6 +633,7 @@
             </details>
             <details class="lab-trends"><summary>Динамика анализов</summary><div id="labTrends" aria-live="polite"><p class="trend-note">Обновите данные из БАРС, чтобы увидеть динамику.</p></div></details>
         </div>
+        <details id="clinicalPanel" class="clinical-panel"></details>
         <button id="openDiaries" type="button" style="display:flex;align-items:center;justify-content:center;gap:8px;background:#267c51"><svg width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="diary-icons.svg#diary"></use></svg>Дневники</button>
         <!-- Временно скрыто: журнал назначений сохраняется в коде до возобновления функции.
         <button id="saveJournalEntry" class="secondary" type="button">💾 Сохранить в журнал</button>
@@ -638,11 +645,15 @@
     <div id="status" class="status"></div>
     <div class="footer">Все данные обрабатываются локально внутри расширения</div>
     <div class="author">🧠 Идея и разработка: <strong>MorozovRV</strong> и <strong>Bitucckyi VA</strong></div>
-    <div class="version">Версия 5.2.121 | Для медицинских информационных систем</div>
+    <div class="version">Версия 6.2.22 | Для медицинских информационных систем</div>
 
     <div id="settingsPanel" class="panel hidden">
         <div class="panel-header">
             <h3>⚙ Настройки</h3>
+            <div id="clinicalHistoryControl" hidden>
+                <button id="enableClinicalHistory" type="button" class="secondary">Показывать кнопку f в истории болезни, дневниках и осмотрах</button>
+                <p id="clinicalHistoryStatus" class="hint" role="status"></p>
+            </div>
             <button id="closeSettings" class="small-btn danger" type="button">Закрыть</button>
         </div>
 
@@ -892,6 +903,13 @@
     <script src="kidney-function.js"></script>
     <script src="lab-markers.js"></script>
     <script src="lab-trends.js"></script>
+    <script src="clinical-respiratory.js"></script>
+    <script src="clinical-surgery.js"></script>
+    <script src="clinical-medicine.js"></script>
+    <script src="clinical-tools.js"></script>
+    <script src="clinical-diseases.js"></script>
+    <script src="clinical-glossary.js"></script>
+    <script src="clinical-popup.js"></script>
     <script src="popup.js"></script>
     <script src="diary-launch.js"></script>
 </body>

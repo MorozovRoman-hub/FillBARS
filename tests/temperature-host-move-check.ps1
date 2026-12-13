@@ -186,7 +186,29 @@ try {
     $rejected = $false
     try { Invoke-HostMethod SaveMovement $reopen | Out-Null } catch { $rejected = $true }
     Assert-Result $rejected 'Movement report reopened with a confirmed dependent report'
-    Write-Output 'Movement bootstrap, retry, revision archive, previous balance and correction ordering verified.'
+    $startAfterGap = New-MovementRequest '2026-12-04' $true $false
+    $result = Invoke-HostMethod SaveMovement $startAfterGap
+    $restartKeptFirst = $result.day.bootstrap -and $result.bootstrapDate -eq $date -and $null -eq $result.previous
+    Assert-Result $restartKeptFirst 'A missing previous report did not allow a new starting point, or changed the first report'
+    $draftSuccessor = New-MovementRequest '2026-12-05' $true $false
+    $rejected = $false
+    try { Invoke-HostMethod SaveMovement $draftSuccessor | Out-Null } catch { $rejected = $true }
+    Assert-Result $rejected 'A previous report that exists as a draft was bypassed'
+    $confirmRestart = New-MovementRequest '2026-12-04' $true $true
+    $confirmRestart.baseRevision = $startAfterGap.revision
+    $restarted = Invoke-HostMethod SaveMovement $confirmRestart
+    $newSuccessor = New-MovementRequest '2026-12-05' $false $true
+    $newSuccessor.previousRevision = $restarted.day.revision
+    $result = Invoke-HostMethod SaveMovement $newSuccessor
+    Assert-Result ($result.previous.revision -eq $restarted.day.revision) 'New starting point did not carry over to the next report'
+    $zoneOnly = New-MovementRequest $date $true $false 3
+    $zoneOnly.movement.data['opening'] = [object[]]@()
+    $zoneOnly.movement.data['events'] = [object[]]@()
+    Invoke-HostMethod SaveMovement $zoneOnly | Out-Null
+    $afterZone = New-MovementRequest $nextDate $true $false 3
+    $result = Invoke-HostMethod SaveMovement $afterZone
+    Assert-Result ($result.day.bootstrap -and !$result.previousExists) 'A time-zone-only draft blocked a fresh report'
+    Write-Output 'Movement start, restart after a gap, revision archive, previous balance and correction ordering verified.'
 
     $legacyRoot = Join-Path $testRoot 'legacy-movement'
     $legacyJournal = Join-Path $legacyRoot 'movement'

@@ -4,7 +4,7 @@
 
 const CONFIG_FILE_NAME = 'fillbars-config.json';
 const DRUG_CATALOG_FILE_NAME = 'drug-catalog-zhvnlp-2025.json';
-const EXTENSION_VERSION = '5.2.121';
+const EXTENSION_VERSION = '6.2.22';
 let CONFIG_TEMPLATES = {};
 let CONFIG_ACTIVE_PROFILE_NAMES = [];
 let CONFIG_RESEARCH_CATALOG = {};
@@ -1912,6 +1912,46 @@ function initCECReminderControls() {
     });
 }
 
+async function initClinicalHistoryControl() {
+    const control = document.getElementById('clinicalHistoryControl');
+    const button = document.getElementById('enableClinicalHistory');
+    const status = document.getElementById('clinicalHistoryStatus');
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) return;
+        const url = new URL(tab.url);
+        const match = `${url.protocol}//${url.hostname}/*`;
+        const target = { tabId: tab.id, allFrames: true };
+        if (await chrome.permissions.contains({ origins: [match] })) {
+            await chrome.scripting.executeScript({ target, files: ['clinical-history.js'] });
+            return;
+        }
+        const frames = await chrome.scripting.executeScript({ target, func: () => !!document.querySelector(
+            '.hosp_history_new, .healing_emp, .pat_in_dep_healing_emp'
+        ) });
+        if (!frames.some(frame => frame.result === true)) return;
+        control.hidden = false;
+        button.addEventListener('click', async () => {
+            button.disabled = true;
+            try {
+                if (!await chrome.permissions.request({ origins: [match] })) {
+                    status.textContent = 'Для кнопки в истории болезни нужен доступ к этому сайту БАРС.';
+                    return;
+                }
+                await chrome.scripting.executeScript({ target, files: ['clinical-history.js'] });
+                status.textContent = 'Кнопка f появится в истории болезни, дневниках и поддерживаемых осмотрах.';
+                button.hidden = true;
+            } catch {
+                status.textContent = 'Откройте историю болезни и повторите попытку.';
+            } finally {
+                button.disabled = false;
+            }
+        });
+    } catch {
+        // The current tab may be unavailable to extensions.
+    }
+}
+
 async function initTemperatureOverlayControl() {
     const checkbox = document.getElementById('temperatureOverlayEnabled');
     const status = document.getElementById('temperatureOverlayStatus');
@@ -2060,7 +2100,7 @@ async function readKidneyDataFromActiveBars(){
     const execute=options=>new Promise((resolve,reject)=>chrome.scripting.executeScript(options,items=>{
         if(chrome.runtime.lastError)reject(new Error(chrome.runtime.lastError.message));else resolve(items||[]);
     }));
-    await execute({target:{tabId:tab.id,allFrames:true},world:'MAIN',files:['kidney-bars-adapter.js']});
+    await execute({target:{tabId:tab.id,allFrames:true},world:'MAIN',files:['diary-bars-adapter.js','kidney-bars-adapter.js']});
     const results=await execute({target:{tabId:tab.id,allFrames:true},world:'MAIN',func:()=>globalThis.FillBARSKidneyBars?.read()||{historyFound:false}});
     const matches=(results||[]).map(item=>item.result).filter(item=>item?.historyFound);
     if(matches.length!==1)throw new Error(matches.length?'Открыто несколько историй болезни. Оставьте одну активную историю.':'Откройте историю болезни пациента в БАРС.');
@@ -2105,7 +2145,10 @@ function renderKidneyResult(){
 
 async function refreshKidneyData(){
     const button=document.getElementById('refreshKidney'),source=document.getElementById('kidneySource');
+    const clinical = globalThis.FillBARSClinicalPopup;
+    if (button.disabled) return;
     button.disabled=true;
+    clinical?.setBusy(true);
     globalThis.FillBARSLabTrends.render(document.getElementById('labTrends'),null);
     for(const id of ['kidneySex','kidneyAge','kidneyWeight','kidneyHeight','kidneyCreatinine','kidneyHemoglobin','kidneyGlucose'])document.getElementById(id).value='';
     document.getElementById('kidneyUnit').value='мкмоль/л';
@@ -2118,6 +2161,7 @@ async function refreshKidneyData(){
         const kidney=globalThis.FillBARSKidney;
         document.getElementById('kidneySex').value=kidney.normalizeSex(data.sex);
         const age=kidney.ageAt(data.birthDate);
+        clinical?.setData(data, age);
         document.getElementById('kidneyAge').value=Number.isFinite(age)?String(age):'';
         document.getElementById('kidneyWeight').value=data.weight||'';
         document.getElementById('kidneyHeight').value=data.height||'';
@@ -2132,8 +2176,8 @@ async function refreshKidneyData(){
         source.textContent=pieces.concat(data.warnings||[]).join('. ');
         globalThis.FillBARSLabTrends.render(document.getElementById('labTrends'),data.labHistory,data.labHistoryRowCount);
         renderKidneyResult();
-    }catch(error){source.textContent=`Автозагрузка недоступна: ${error.message} Можно ввести проверенные данные вручную.`;document.getElementById('kidneyBrief').textContent='Проверьте данные';}
-    finally{button.disabled=false;}
+    }catch(error){source.textContent=`Автозагрузка недоступна: ${error.message} Можно ввести проверенные данные вручную.`;document.getElementById('kidneyBrief').textContent='Проверьте данные';clinical?.setData(null, undefined, source.textContent);}
+    finally{button.disabled=false;clinical?.setBusy(false);}
 }
 
 async function openMedicalTemplate(event) {
@@ -3902,6 +3946,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (!versionMismatch) {
         initCECReminderControls();
+        void initClinicalHistoryControl();
         void initTemperatureOverlayControl();
         void initPatientMetricsControls();
         void initPatientMetricsControls(true);
@@ -3952,6 +3997,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('journalEnabledCheckbox').addEventListener('change', saveScenarioSettingsFromUi);
     document.getElementById('journalRetentionDays').addEventListener('change', saveScenarioSettingsFromUi);
     document.getElementById('refreshKidney').addEventListener('click', refreshKidneyData);
+    globalThis.FillBARSClinicalPopup?.bindRefresh(refreshKidneyData);
+    document.getElementById('openClinicalTools').addEventListener('click', async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            const result = await chrome.runtime.sendMessage({ type: 'fillbars-open-clinical-tools' });
+            if (!result?.ok) throw new Error('clinical_tab_unavailable');
+        } catch {
+            setStatus('Не удалось открыть вкладку инструментов. Повторите попытку.', '#f44336');
+        } finally {
+            button.disabled = false;
+        }
+    });
     for(const id of ['kidneySex','kidneyAge','kidneyWeight','kidneyHeight','kidneyCreatinine','kidneyUnit','kidneyHemoglobin','kidneyGlucose']){
         document.getElementById(id).addEventListener('input',renderKidneyResult);
         document.getElementById(id).addEventListener('change',renderKidneyResult);

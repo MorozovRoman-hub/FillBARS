@@ -19,6 +19,10 @@ dialog { max-width: min(630px, 85vw); max-height: 80vh; border: 1px solid #aebcc
 dialog h2 { margin-top: 0; }
 dialog::backdrop { background: rgb(23 44 53 / 35%); }
 #reason-dialog .toolbar { margin-top: 12px; }
+#roster-patients li { margin-block: 6px; }
+.movement-hint { color: #435b64; }
+#entry-feedback[data-error] { color: #871b29; }
 @media print {
     #plan-operations { display: none !important; }
+    #ward-comparison { display: none !important; }
 }

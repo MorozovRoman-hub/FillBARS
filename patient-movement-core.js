@@ -42,6 +42,21 @@
         return format.format(timestamp).replace(' ', 'T');
     }
 
+    function offsetDate(date, days) {
+        return new Date(Date.parse(date + 'T00:00Z') + days * 86400000).toISOString().slice(0, 10);
+    }
+
+    function reportDateForLocal(value) {
+        const date = value.slice(0, 10);
+        return value.slice(10) >= clock ? offsetDate(date, 1) : date;
+    }
+
+    function shiftDates(zone, now = Date.now()) {
+        const local = localMinute(formatter(zone), now);
+        const current = reportDateForLocal(local);
+        return { today: local.slice(0, 10), current, finished: offsetDate(current, -1) };
+    }
+
     function wallTime(format, value) {
         const time = Date.parse(value + 'Z');
         if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) || !Number.isFinite(time) ||
@@ -59,9 +74,8 @@
 
     function period(date, zone) {
         const format = formatter(zone);
-        const previous = new Date(Date.parse(date + 'T00:00Z') - 86400000);
         const end = wallTime(format, date + clock);
-        const start = wallTime(format, previous.toISOString().slice(0, 10) + clock);
+        const start = wallTime(format, offsetDate(date, -1) + clock);
         return { start, end };
     }
 
@@ -148,21 +162,41 @@
     function report(bundle) {
         const { day, previous, bootstrapDate } = bundle;
         const data = day?.data || { opening: [], events: [] };
-        const initial = !previous && (!bootstrapDate || bootstrapDate === bundle.date);
+        const initial = !previous && (day?.bootstrap || (!bundle.previousExists && (!bootstrapDate || bootstrapDate === bundle.date)));
+        const canStart = !initial && bundle.canStart === true && !previous && !bundle.previousExists && !day?.confirmed && !bundle.nextConfirmed;
         const zone = previous?.data.zone || bundle.zone || data.zone || '';
         const opening = previous?.data.closing || (initial ? data.opening : []);
-        return { data, initial, zone, opening, result: calculate(opening, data.events) };
+        return { data, initial, canStart, zone, opening, result: calculate(opening, data.events) };
+    }
+
+    function wardComparison(view, snapshots, hasPreviousReport) {
+        const previous = new Map((snapshots.previous || []).map(row => [row.id, row]));
+        const opening = new Set(view.opening.map(row => row.id));
+        const initial = view.initial
+            ? [...previous.values()].filter(row => !opening.has(row.id)) : [];
+        if (!snapshots.current || (!snapshots.previous && !hasPreviousReport && !opening.size)) {
+            return { initial, arrivals: [], departures: [], comparable: false };
+        }
+        const expected = new Map(view.result.entries.closing.map(row => [row.id, row]));
+        const current = new Map(snapshots.current.map(row => [row.id, row]));
+        const pendingOpening = new Set(initial.map(row => row.id));
+        const arrivals = [...current.values()].filter(row => !expected.has(row.id) && !pendingOpening.has(row.id));
+        const departures = [...expected.values()].filter(row => !current.has(row.id));
+        return { initial, arrivals, departures, comparable: true };
     }
 
     function update(bundle, command, now = Date.now()) {
         if (!validPost(bundle.post)) throw new Error('Выберите пост.');
-        const { data: old, initial, zone, result } = report(bundle);
+        const { data: old, initial, canStart, zone, result } = report(bundle);
         const data = { ...old, zone };
         const confirmed = Boolean(bundle.day?.confirmed);
-        if (bundle.bootstrapDate && bundle.date < bundle.bootstrapDate) throw new Error('Дата раньше первого отчёта журнала.');
+        if (bundle.bootstrapDate && bundle.date < bundle.bootstrapDate && command.type !== 'start') throw new Error('Дата раньше первого отчёта журнала.');
         if (confirmed && command.type !== 'reopen') throw new Error('Сначала откройте отчёт для исправления.');
         if (bundle.nextConfirmed) throw new Error('Сначала откройте для исправления подтверждённые следующие сутки, начиная с последних.');
         switch (command.type) {
+            case 'start':
+                if (!canStart || !zone) throw new Error('Начать с нуля можно, если у поста отсутствует отчёт за предыдущие сутки.');
+                break;
             case 'zone':
                 if (!initial || old.zone) throw new Error('Часовой пояс уже задан для журнала.');
                 period(bundle.date, command.zone);
@@ -216,7 +250,8 @@
         }
         return {
             data, confirmed: command.type === 'confirm',
-            bootstrap: Boolean(bundle.day?.bootstrap || (initial && ['zone', 'opening-add', 'event', 'confirm'].includes(command.type)))
+            bootstrap: Boolean(bundle.day?.bootstrap || command.type === 'start'
+                || (initial && ['zone', 'opening-add', 'event', 'confirm'].includes(command.type)))
         };
     }
 
@@ -227,7 +262,8 @@
     }
 
     const api = { profiles, types, columns, validPost, validOperationCount, incoming, betweenPosts, period, eventTime, displayTime,
-        placement, record, calculate, summary, report, update };
+        reportDateForLocal, shiftDates,
+        placement, record, calculate, summary, report, wardComparison, update };
     if (typeof module !== 'undefined') module.exports = api;
     else globalThis.FillBARSPatientMovement = api;
 })();

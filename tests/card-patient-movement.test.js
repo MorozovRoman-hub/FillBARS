@@ -18,12 +18,17 @@ function apply(bundle, command) {
     const updated = core.update(bundle, command, now);
     bundle.day = { ...updated, date: bundle.date, revision: String(Number(bundle.day?.revision || 0) + 1) };
     if (updated.bootstrap) {
-        bundle.bootstrapDate = bundle.date;
+        if (!bundle.bootstrapDate || bundle.date < bundle.bootstrapDate) bundle.bootstrapDate = bundle.date;
         bundle.zone = updated.data.zone;
     }
 }
 
 test('границы суток и переходы часового пояса', () => {
+    assert.deepEqual(core.shiftDates(zone, Date.parse('2026-12-12T21:59Z')),
+        { today: '2026-12-13', current: '2026-12-13', finished: '2026-12-12' });
+    assert.deepEqual(core.shiftDates(zone, Date.parse('2026-12-12T22:00Z')),
+        { today: '2026-12-13', current: '2026-12-14', finished: '2026-12-13' });
+    assert.equal(core.reportDateForLocal('2026-12-31T18:34'), '2027-01-01');
     assert.equal(core.eventTime(date, 'Etc/GMT-11', '2026-11-30T08:00'), '2026-11-29T21:00:00.000Z');
     assert.equal(core.eventTime(date, zone, '2026-11-30T08:00'), '2026-11-29T22:00:00.000Z');
     assert.equal(core.eventTime(date, 'Etc/GMT-10', '2026-12-01T07:59'), '2026-11-30T21:59:00.000Z');
@@ -93,6 +98,21 @@ test('подтверждение, история отмены, наследов�
     assert.equal(first.day.data.closing, undefined);
 });
 
+test('после пропуска отчёта пост начинает с ручного состава и переносит новый остаток', () => {
+    const gap = { date: '2026-12-03', post: 1, bootstrapDate: date, zone, canStart: true, previousExists: false };
+    const confirm = { type: 'confirm', checked: true, signature, plannedOperations: 0 };
+    assert.throws(() => core.update({ ...gap, previousExists: true }, { type: 'start' }, now), /отсутствует отчёт/);
+    assert.throws(() => core.update({ ...gap, nextConfirmed: true }, { type: 'start' }, now), /следующие сутки/);
+    assert.throws(() => core.update(gap, confirm, now), /предыдущие сутки/);
+    apply(gap, { type: 'start' });
+    assert.equal(gap.bootstrapDate, date);
+    assert.equal(core.report(gap).initial, true);
+    apply(gap, { type: 'opening-add', patient: patient(9) });
+    gap.day = { ...gap.day, ...core.update(gap, confirm, Date.parse('2026-12-04T00:00Z')) };
+    assert.deepEqual(gap.day.data.closing, [patient(9)]);
+    assert.deepEqual(core.report({ ...gap, date: '2026-12-04', day: null, previous: gap.day }).opening, [patient(9)]);
+});
+
 test('каждый пост подтверждает свою смену независимо с одной подписью', () => {
     const first = { date, post: 1, zone };
     const second = { date, post: 2, zone };
@@ -147,6 +167,152 @@ test('Google Форма получает остатки и внешнее дви
     assert.equal(new URL(google.link(bundle, 0)).searchParams.get('entry.729950831'), '0');
 });
 
+test('днём журнал сохраняет события текущей смены, а утром открывает тот же отчёт для сдачи', async t => {
+    const source = name => fs.readFileSync(path.resolve(__dirname, '..', name), 'utf8');
+    const { window } = new JSDOM(source('patient-movement.html'), {
+        url: 'https://extension.invalid/patient-movement.html?tab=7&post=1', runScripts: 'outside-only'
+    });
+    t.after(() => window.close());
+    let time = Date.parse('2026-12-01T08:34Z');
+    window.Date.now = () => time;
+    const shiftDate = '2026-12-02';
+    const active = { date: shiftDate, post: 1, zone, previousExists: true };
+    const writes = [];
+    window.chrome = { runtime: { async sendMessage(message) {
+        if (message.op === 'movement-ward') return { ok: true, result: {} };
+        const bundle = message.date === shiftDate ? active : { date: message.date, post: 1, zone, previousExists: true };
+        if (message.op === 'movement-write') {
+            writes.push(message);
+            apply(bundle, message.command);
+        }
+        return { ok: true, result: structuredClone(bundle) };
+    } } };
+    for (const file of ['temperature-core.js', 'patient-movement-core.js', 'patient-movement-form.js', 'patient-movement.js']) {
+        window.eval(source(file));
+    }
+    const $ = id => window.document.getElementById(id);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    await tick();
+    assert.equal($('date').value, shiftDate);
+    assert.match($('report-source').textContent, /Движения можно вносить сейчас/);
+    $('kind').value = 'discharge';
+    $('kind').dispatchEvent(new window.Event('change'));
+    $('time').value = '2026-12-01T18:34';
+    $('patient-id').value = patient(1).id;
+    $('name').value = patient(1).name;
+    $('entry-form').requestSubmit();
+    await tick();
+    assert.equal(writes[0].date, shiftDate);
+    assert.match($('events-title').textContent, /1$/);
+    assert.equal($('google-form').hidden, true);
+
+    time = Date.parse('2026-12-01T22:05Z');
+    active.previous = { revision: 'previous', data: { zone, closing: [patient(1)] } };
+    $('current-shift').click();
+    await tick();
+    assert.equal($('date').value, '2026-12-03');
+    $('finished-shift').click();
+    await tick();
+    assert.equal($('date').value, shiftDate);
+    assert.match($('events-title').textContent, /1$/);
+    assert.equal($('confirm-report').disabled, false);
+    $('operations-count').value = '0';
+    $('signature').value = signature;
+    $('checked').checked = true;
+    $('confirm-form').requestSubmit();
+    await tick();
+    assert.equal(writes[1].date, shiftDate);
+    assert.equal(writes[1].command.type, 'confirm');
+    assert.equal($('google-form').hidden, false);
+});
+
+test('сверка подставляет сохранённые профили и пересчитывает движения после записи медсестрой', async t => {
+    const source = name => fs.readFileSync(path.resolve(__dirname, '..', name), 'utf8');
+    const { window } = new JSDOM(source('patient-movement.html'), {
+        url: 'https://extension.invalid/patient-movement.html?tab=7&post=1&date=' + date,
+        runScripts: 'outside-only'
+    });
+    t.after(() => window.close());
+    window.Date.now = () => now;
+    const staying = patient(1);
+    const leaving = patient(2);
+    const arriving = patient(3, 1, 'urology');
+    const bundle = { date, post: 1, zone, previousExists: true,
+        previous: { revision: 'previous', data: { zone, closing: [staying, leaving] } } };
+    const snapshots = { previous: [staying, leaving], current: [staying, arriving], live: true };
+    const writes = [];
+    window.chrome = { runtime: { async sendMessage(message) {
+        if (message.op === 'movement-ward') return { ok: true, result: snapshots };
+        if (message.op === 'roster') return { ok: true, result: { patients: [staying, arriving, arriving] } };
+        if (message.op === 'movement-write') {
+            writes.push(message.command);
+            apply(bundle, message.command);
+        }
+        return { ok: true, result: structuredClone(bundle) };
+    } } };
+    for (const file of ['temperature-core.js', 'patient-movement-core.js', 'patient-movement-form.js', 'patient-movement.js']) {
+        window.eval(source(file));
+    }
+    const $ = id => window.document.getElementById(id);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    await tick();
+    $('load-roster').click();
+    await tick();
+    assert.equal(writes.length, 0);
+    assert.match($('ward-comparison-status').textContent, /прибытие: 1, выбытие: 1/);
+    assert.equal($('roster-patients').children.length, 3);
+    const candidate = label => [...$('roster-patients').children].find(item => item.textContent.includes(label))?.querySelector('button');
+    candidate('Проверить прибытие').click();
+    assert.equal($('patient-id').value, arriving.id);
+    assert.equal($('name').value, arriving.name);
+    assert.equal($('profile').value, 'urology');
+    assert.equal($('kind').value, '');
+    assert.equal($('time').value, '');
+    $('kind').value = 'postIn';
+    $('kind').dispatchEvent(new window.Event('change'));
+    $('other-post').value = '2';
+    $('time').value = date + 'T18:34';
+    $('entry-form').requestSubmit();
+    assert.match($('entry-feedback').textContent, /откройте отчёт за 02\.12\.2026/);
+    assert.equal($('entry-feedback').hasAttribute('data-error'), true);
+    assert.equal(writes.length, 0);
+    assert.equal($('patient-id').value, arriving.id);
+    assert.equal($('time').max, date + 'T07:59');
+    $('time').value = '2026-11-30T09:00';
+    $('entry-form').requestSubmit();
+    await tick();
+    assert.equal(writes[0].event.type, 'postIn');
+    assert.equal(writes[0].event.profile, 'urology');
+    assert.match($('entry-feedback').textContent, /Запись добавлена/);
+    assert.equal(candidate('Проверить прибытие'), undefined);
+    candidate('Проверить выбытие').click();
+    assert.equal($('patient-id').value, leaving.id);
+    assert.equal($('other-post').value, '');
+    assert.equal($('kind').value, '');
+    $('kind').value = 'discharge';
+    $('kind').dispatchEvent(new window.Event('change'));
+    $('time').value = '2026-11-30T11:00';
+    $('entry-form').requestSubmit();
+    await tick();
+    assert.equal(writes[1].event.type, 'discharge');
+    assert.match($('ward-comparison-status').textContent, /прибытие: 0, выбытие: 0/);
+    assert.equal(candidate('Проверить выбытие'), undefined);
+    assert.equal($('roster-patients').children.length, 2);
+    const totals = [...$('summary').querySelectorAll('.movement-total button')].map(button => Number(button.textContent));
+    assert.deepEqual(totals, [2, 0, 0, 0, 1, 0, 1, 0, 2]);
+});
+
+test('первый отчёт предлагает начальный состав из предыдущей ведомости и без основания не предполагает поступления', () => {
+    const opening = patient(1);
+    const arrival = patient(2);
+    const view = core.report({ date, post: 1, zone });
+    const snapshots = { previous: [opening], current: [opening, arrival] };
+    assert.deepEqual(core.wardComparison(view, snapshots, false),
+        { initial: [opening], arrivals: [arrival], departures: [], comparable: true });
+    assert.deepEqual(core.wardComparison(view, { previous: null, current: [opening, arrival] }, false),
+        { initial: [], arrivals: [], departures: [], comparable: false });
+});
+
 test('пациент ДН автоматически учитывается в журнале и в поле дневного стационара Google Формы', async () => {
     const source = name => fs.readFileSync(path.resolve(__dirname, '..', name), 'utf8');
     const { window } = new JSDOM(source('patient-movement.html'), {
@@ -155,14 +321,14 @@ test('пациент ДН автоматически учитывается в �
     });
     window.Date.now = () => now;
     window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-    const bundle = { date, post: 1 };
-    apply(bundle, { type: 'zone', zone });
+    const bundle = { date, post: 1, bootstrapDate: '2026-11-28', zone, canStart: true, previousExists: false };
     const requests = [];
     window.chrome = { runtime: { async sendMessage(message) {
         requests.push(message);
         if (message.op === 'movement-write') apply(bundle, message.command);
+        if (message.op === 'movement-ward') return { ok: true, result: { current: [patient(5, 1, 'urology')] } };
         if (message.op === 'roster') return { ok: true, result: { patients: [
-            { ...patient(4), dayCare: true, unassigned: true }, patient(5)
+            { ...patient(4), dayCare: true, unassigned: true }, { id: '5', name: patient(5).name }
         ] } };
         return { ok: true, result: structuredClone(bundle) };
     } } };
@@ -175,15 +341,36 @@ test('пациент ДН автоматически учитывается в �
         await tick();
         assert.equal($('report').hidden, false);
         assert.match($('report-title').textContent, /Пост 1/);
-        assert.equal(window.document.querySelectorAll('#confirm-form input[maxlength="100"]').length, 1);
-        $('load-roster').click();
+        assert.equal($('start-report').hidden, false);
+        $('start-report').click();
         await tick();
-        $('patient-id').value = '4';
-        $('patient-id').dispatchEvent(new window.Event('input'));
+        assert.equal(requests.at(-1).command.type, 'start');
+        assert.equal($('start-report').hidden, true);
+        assert.equal($('kind').value, 'opening-add');
+        assert.equal(window.document.querySelectorAll('#confirm-form input[maxlength="100"]').length, 1);
+        assert.equal(requests.some(message => message.op === 'roster'), false);
+        $('roster-details').open = true;
+        await new Promise(resolve => $('roster-details').addEventListener('toggle', resolve, { once: true }));
+        await tick();
+        assert.equal(requests.filter(message => message.op === 'roster').length, 1);
+        assert.match($('roster-status').textContent, /Госпитализаций: 2/);
+        const rosterButtons = [...$('roster-patients').querySelectorAll('button')];
+        assert.equal(rosterButtons.length, 2);
+        assert.equal(rosterButtons[0].textContent, 'Редактировать');
+        const writesBefore = requests.filter(message => message.op === 'movement-write').length;
+        rosterButtons[1].click();
+        assert.equal($('patient-id').value, '5');
+        assert.equal($('profile').value, 'urology');
+        rosterButtons[0].click();
+        assert.equal($('patient-id').value, '4');
         assert.equal($('name').value, patient(4).name);
         assert.equal($('profile').value, 'dayCare');
         assert.equal($('profile').disabled, true);
-        assert.doesNotMatch($('roster-differences').textContent, /Тестовый пациент 4/);
+        assert.equal(window.document.activeElement, $('name'));
+        assert.equal($('kind').value, 'opening-add');
+        assert.equal(requests.filter(message => message.op === 'movement-write').length, writesBefore);
+        $('name').value = 'Исправлено медсестрой';
+        assert.match($('roster-patients').children[0].textContent, /Пост не назначен/);
         $('entry-form').requestSubmit();
         await tick();
         assert.equal(requests.at(-1).command.type, 'opening-add');
@@ -193,7 +380,7 @@ test('пациент ДН автоматически учитывается в �
         assert.equal(openingCount.textContent, '1');
         openingCount.click();
         assert.equal($('list-dialog').open, true);
-        assert.match($('list-items').textContent, /Тестовый пациент 4.*Дневной стационар.*08:00/);
+        assert.match($('list-items').textContent, /Исправлено медсестрой.*Дневной стационар.*08:00/);
         assert.equal($('google-form').hidden, true);
         $('signature').value = signature;
         $('checked').checked = true;
@@ -204,6 +391,7 @@ test('пациент ДН автоматически учитывается в �
         $('confirm-form').requestSubmit();
         await tick();
         assert.equal($('google-form').hidden, false);
+        assert.equal($('roster-patients').querySelector('button').disabled, true);
         assert.equal(bundle.day.data.plannedOperations, 5);
         assert.equal($('operations-count').readOnly, true);
         let opened;

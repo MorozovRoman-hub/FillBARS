@@ -99,6 +99,8 @@ internal static class Host
         public int post { get; set; }
         public MovementDay day { get; set; }
         public MovementDay previous { get; set; }
+        public bool previousExists { get; set; }
+        public bool canStart { get; set; }
         public bool nextConfirmed { get; set; }
         public string bootstrapDate { get; set; }
         public object zone { get; set; }
@@ -337,8 +339,14 @@ internal static class Host
         var parsed = Date(date);
         string directory = PostMovementDirectory(root, post);
         string legacy = Path.Combine(root, "movement");
+        var day = LoadPostMovement(directory, legacy, parsed, post);
         var previous = LoadPostMovement(directory, legacy, parsed.AddDays(-1), post);
         var next = LoadPostMovement(directory, legacy, parsed.AddDays(1), post);
+        // Saving the time zone used to reserve an empty first-day draft.
+        bool previousExists = previous != null && (previous.confirmed || !previous.bootstrap ||
+            !previous.data.ContainsKey("opening") || !previous.data.ContainsKey("events") ||
+            MovementRows(previous.data, "opening").Length != 0 || MovementRows(previous.data, "events").Length != 0 ||
+            MovementValue(previous.data, "reason") != null || MovementValue(previous.data, "signature") != null);
         var oldBootstrap = MovementBootstrap(legacy);
         var bootstrap = MovementBootstrap(directory) ?? oldBootstrap;
         var settings = LoadMovementDay(Path.Combine(legacy, "settings.json")) ?? oldBootstrap;
@@ -349,8 +357,10 @@ internal static class Host
         {
             date = date,
             post = post,
-            day = LoadPostMovement(directory, legacy, parsed, post),
-            previous = previous != null && previous.confirmed ? previous : null,
+            day = day,
+            previous = previous != null && previous.confirmed && (day == null || !day.bootstrap) ? previous : null,
+            previousExists = previousExists,
+            canStart = !previousExists && (day == null || (!day.bootstrap && !day.confirmed)) && (next == null || !next.confirmed),
             nextConfirmed = next != null && next.confirmed,
             bootstrapDate = bootstrap == null ? null : bootstrap.date,
             zone = zone
@@ -380,7 +390,7 @@ internal static class Host
             if (before.nextConfirmed || (current != null && current.confirmed && proposed.confirmed))
                 throw new InvalidOperationException("Нужно открыть подтверждённые сутки для исправления, начиная с последних.");
             if ((current != null && current.bootstrap && !proposed.bootstrap) ||
-                (proposed.bootstrap && before.bootstrapDate != null && before.bootstrapDate != request.date) ||
+                (proposed.bootstrap && (current == null || !current.bootstrap) && !before.canStart) ||
                 (proposed.confirmed && (proposed.bootstrap == (before.previous != null))))
                 throw new InvalidOperationException("Начальный состав должен следовать из подтверждённых предыдущих суток или первого отчёта.");
             string zone = MovementValue(proposed.data, "zone") as string;

@@ -72,6 +72,22 @@ function button(window, text) {
     return [...window.document.querySelectorAll('li button')].find(button => button.textContent === text);
 }
 
+test('f opens the clinical workspace without expanding the CEC panel or duplicating the button', async t => {
+    const window = fixture(t, row(1, '01.11.2026'));
+    const messages = [];
+    window.chrome.runtime = { sendMessage: async message => { messages.push(message.type); return { ok: true }; } };
+    await repaint(window);
+    const launch = window.document.querySelector('.fillbars-clinical-launch');
+    assert.equal(launch.textContent, 'f');
+    launch.click();
+    await repaint(window);
+    assert.deepEqual(messages, ['fillbars-open-clinical-tools']);
+    assert.equal(launch.closest('details').open, false);
+    await window.FillBARSCECReminders.scan();
+    assert.equal(window.document.querySelectorAll('.fillbars-clinical-launch').length, 1);
+    assert.equal(window.document.querySelector('.fillbars-clinical-launch'), launch);
+});
+
 for (const d3 of [false, true]) {
     test(`epicrisis flags appear only on multiples of ten hospital days beside the history number: ${d3 ? 'NEW' : 'legacy'}`, async t => {
         const rows = [row(1, '01.11.2026'), row(2, '22.10.2026'), row(3, '12.10.2026'),
@@ -425,7 +441,7 @@ test('detects the D3 attending doctor list and checks loaded rows without legacy
     await repaint(window);
     const { document } = window;
     assert.match(document.querySelector('summary').textContent, /Завтра: 1/);
-    assert.deepEqual([...document.querySelectorAll('summary > span')].map(counter => [
+    assert.deepEqual([...document.querySelectorAll('summary > span > span')].map(counter => [
         counter.textContent, counter.classList.contains('fillbars-cec-count-alert')
     ]), [['0', false], ['1', true], ['0', false]]);
     const badges = [...document.querySelectorAll('span[data-fillbars-cec]')];
@@ -462,7 +478,7 @@ test('a fresh script reuses the existing summary and removes duplicate panels', 
     let scrolled = false;
     history.addEventListener('click', () => { clicked = true; });
     history.scrollIntoView = () => { scrolled = true; };
-    original.querySelector('button').click();
+    original.querySelector('li button').click();
     assert.equal(clicked, false);
     assert.equal(scrolled, true);
     assert.equal(original.open, false);

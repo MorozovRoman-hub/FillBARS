@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
+const { buildFixture } = require('./card-fixture');
 
 function fixture(t, options = {}) {
     const dom = new JSDOM('<div class="hosp_history_new"></div><div class="wrap_analyses"></div><div class="labmed_analize_new"><input value="unsaved order"></div>',
@@ -77,6 +78,53 @@ test('an anthropometry error becomes a local warning while valid lab readings st
     assert.equal(result.hemoglobin, '129');
     assert.equal(result.weight, undefined);
     assert.ok(result.warnings.some(value => value.startsWith('DS_CONSITUTION_SPS:')));
+});
+
+test('the open duty doctor diary supplies vital signs and accepts a verified clinical note without saving', async t => {
+    const { w, vars, read } = fixture(t);
+    const original = w.document.querySelector('.hosp_history_new');
+    const { card, openEditor, visible, saved } = buildFixture(w);
+    card.form = original.form;
+    original.remove();
+    w.HTMLElement.prototype.getBoundingClientRect = function () {
+        return { width: visible(this) ? 100 : 0, height: visible(this) ? 20 : 0 };
+    };
+    w.eval(fs.readFileSync(path.join(__dirname, '../diary-bars-adapter.js'), 'utf8'));
+    const api = w.FillBARSKidneyBars;
+    const historyKey = api.readHistoryContext().historyKey;
+    const snippet = 'NEWS2: 5/20.\nЧДД 26/мин.';
+    assert.equal((await api.appendClinicalNote(historyKey, snippet)).code, 'no_editor');
+
+    const form = openEditor({ VISIT_DATE: '01.10.2020', VISIT_TIME: '10:00', TEMPERATURE: '38,5 °C',
+        AD: '110/70 мм рт. ст.', THSS: '107 уд/мин', THD: '26 в мин.', S_DNEVNIK: 'Осмотрен хирургом.  ' });
+    const service = form.querySelector('[name="Ctrl_SERVICE"] input');
+    service.value = 'Осмотр хирурга';
+    assert.equal((await api.appendClinicalNote(historyKey, snippet)).code, 'wrong_service');
+    service.value = 'Дневник дежурного врача';
+    form.querySelector('[template_field="RECOMEND_CONS"]').remove();
+    const data = await read();
+    assert.deepEqual(Object.fromEntries(Object.entries(data.clinicalVitals).map(([field, reading]) => [field, reading.value])),
+        { temperature: 38.5, respiratory: 26, pulse: 107, systolic: 110, diastolic: 70 });
+    assert.equal(data.clinicalVitals.pulse.date, '01.10.2020 10:00');
+    const field = form.querySelector('[template_field="S_DNEVNIK"] textarea');
+    const plan = form.querySelector('[template_field="STAC_PLAN"] textarea');
+    const beforePlan = plan.value;
+    assert.equal((await api.appendClinicalNote(data.clinicalContext.historyKey, snippet)).inserted, true);
+    assert.equal(field.value, 'Осмотрен хирургом.  \n\n' + snippet);
+    assert.equal((await api.appendClinicalNote(historyKey, snippet)).alreadyPresent, true);
+    assert.equal(plan.value, beforePlan);
+    assert.equal(saved.length, 0);
+
+    const previous = field.value;
+    field.maxLength = previous.length;
+    assert.equal((await api.appendClinicalNote(historyKey, 'Вторая оценка')).code, 'note_limit');
+    vars.DISEASECASE = '32';
+    assert.equal((await api.appendClinicalNote(historyKey, 'Чужая оценка')).ok, false);
+    vars.DISEASECASE = '31';
+    form.querySelector('[name="Ctrl_DISEASECASES"] input').value = 'Другая история № 999';
+    assert.equal((await api.appendClinicalNote(historyKey, 'Чужая оценка')).code, 'editor_patient');
+    assert.equal(field.value, previous);
+    assert.equal(saved.length, 0);
 });
 
 test('unconfirmed dataset bindings fail closed without falling back to opening a native form', async t => {

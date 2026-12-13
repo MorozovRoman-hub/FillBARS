@@ -1,0 +1,59 @@
+.clinical-panel{border:1px solid #cbd9d1;border-radius:7px;padding:10px;background:#f8fbf9;font-size:12px}
+.clinical-panel>summary{cursor:pointer;color:#285540;font-weight:700}
+.clinical-panel label{display:block;margin:0;font-size:11px}
+.clinical-panel select,.clinical-panel input:not([type=checkbox]):not([type=radio]){width:100%;margin:3px 0 0;padding:5px;font-size:12px}
+.clinical-toolbar,.clinical-actions{display:flex;align-items:end;gap:8px;margin-top:8px}
+.clinical-actions{flex-wrap:wrap}
+.clinical-actions[hidden]{display:none}
+.clinical-toolbar{flex-wrap:wrap}
+.clinical-toolbar>label,.clinical-tool-picker>label{flex:1;min-width:0}
+.clinical-tool-picker{display:flex;align-items:end;gap:6px;flex:1;min-width:0}
+.clinical-toolbar button,.clinical-actions button{width:auto;margin:0;padding:6px 8px;font-size:11px;flex-shrink:0}
+.clinical-toolbar .clinical-favorite{min-width:32px;font-size:17px;line-height:1}
+.clinical-toolbar .clinical-favorite[aria-pressed="true"]{color:#785208;background:#fff2cf}
+.clinical-toolbar .clinical-favorite:disabled{opacity:.55}
+.clinical-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:8px;margin-top:8px}
+.clinical-fields fieldset{grid-column:1/-1;min-width:0;margin:0;padding:6px;border:1px solid #cbd9d1;border-radius:5px}
+.clinical-fields fieldset label{display:flex;gap:6px;align-items:baseline;margin:3px 0}
+.clinical-fields input:is([type=checkbox],[type=radio]){width:auto;margin:0;padding:0;flex-shrink:0}
+.clinical-result{background:#e9efeb;border-radius:5px;padding:8px;margin-top:8px;line-height:1.45;overflow-wrap:anywhere}
+.clinical-result small,.clinical-origin{display:block;color:#465f51}
+.clinical-result .clinical-next-tool{display:block;width:auto;margin:8px 0 0;padding:6px 9px}
+.clinical-note{margin:7px 0 0;color:#58695e;font-size:10px;line-height:1.4}
+.clinical-note:empty{display:none}
+.clinical-source{color:#315b48;font-size:11px}
+.clinical-guide{margin-top:10px;padding:8px 10px;border-inline-start:3px solid #6d947e;border-radius:4px;background:#eef5f0;color:#294939;font-size:11px;line-height:1.45}
+.clinical-guide h2{margin:0;font-size:1.1em}
+.clinical-guide p{margin:5px 0 0}
+.clinical-assessment-date{margin-top:8px}
+.clinical-assessment-date label{max-width:180px}
+.clinical-field-group{grid-column:1/-1;margin:7px 0 0;color:#315b48;font-size:1em}
+.clinical-result h2,.clinical-disease-result h3{margin:0 0 4px;font-size:1.04em}
+.clinical-disease-result{margin-top:8px;padding:8px;border:1px solid #cbd9d1;border-radius:5px;background:#fff}
+.clinical-disease-result-header{display:flex;justify-content:space-between;align-items:start;gap:8px}
+.clinical-help{position:relative;flex:none}
+.clinical-panel .clinical-help-button{width:24px;padding:0;min-height:24px;margin:0;border:1px solid #98b3a4;border-radius:50%;background:#eef5f0;color:#315b48;font-size:13px;font-weight:700;line-height:1}
+.clinical-help-panel{position:absolute;z-index:5;inset-inline-end:0;inset-block-start:100%;width:min(32rem,calc(100vw - 64px));max-height:65vh;overflow:auto;padding:10px 12px;border:1px solid #98b3a4;border-radius:6px;background:#fff;color:#294939;box-shadow:0 6px 20px #1c342825;font-size:.92em}
+.clinical-help-above .clinical-help-panel{inset-block-start:auto;inset-block-end:100%}
+.clinical-help-panel p{margin:6px 0 0}
+#clinicalFeedback textarea{display:block;width:100%;margin-top:5px}
+
+.clinical-page{box-sizing:border-box;margin:0;background:#f4f7f5;color:#1c3428;font:15px/1.5 system-ui,sans-serif}
+.clinical-page *{box-sizing:border-box}
+.clinical-page main{max-width:850px;margin:0 auto;padding:32px 20px}
+.clinical-page h1{margin:0 0 20px;font-size:clamp(23px,4vw,36px);line-height:1.2}
+.clinical-page .clinical-panel{background:#fff;padding:clamp(14px,3vw,24px);font-size:15px}
+.clinical-page .clinical-panel>summary{display:none}
+.clinical-page label,.clinical-page .clinical-panel :is(input,select,button){font-size:14px}
+.clinical-page .clinical-panel :is(input:not([type=checkbox]),select,button){border:1px solid #98b3a4;border-radius:6px;padding:8px;color:inherit;background:#fff}
+.clinical-page .clinical-panel button{cursor:pointer;font-weight:600}
+.clinical-page .clinical-panel button:not(.secondary){background:#236747;color:#fff;border-color:#236747}
+.clinical-page .clinical-panel button:disabled{opacity:.55;cursor:default}
+.clinical-page .clinical-panel .clinical-help-button{width:28px;min-height:28px;padding:0;border-radius:50%}
+.clinical-page .clinical-toolbar .clinical-favorite{min-width:38px;font-size:20px;line-height:1}
+.clinical-page .clinical-fields{gap:12px;margin:16px 0}
+.clinical-page .clinical-fields fieldset,.clinical-page .clinical-result{padding:10px 12px}
+.clinical-page .clinical-fields fieldset label{margin:6px 0}
+.clinical-page :is(.clinical-note,.clinical-source){font-size:13px}
+.clinical-page .clinical-guide{margin-top:16px;padding:12px 14px;font-size:14px}
+@media(max-width:500px){.clinical-page .clinical-fields{grid-template-columns:1fr}.clinical-page .clinical-toolbar>label,.clinical-page .clinical-tool-picker{flex-basis:100%}}

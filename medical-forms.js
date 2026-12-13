@@ -185,7 +185,28 @@
             for(const [index,item] of [{name:'Выберите шаблон…'},...(scope.__FillBARSOperationCatalog__||[])].entries()){
                 const option=document.createElement('option');option.value=index?String(index-1):'';option.textContent=item.name;select.append(option);
             }
-            select.addEventListener('change',()=>{if(!select.value)return;const item=scope.__FillBARSOperationCatalog__?.[+select.value];if(!item)return;values.operationName=item.name;values.operationDescription=item.text;for(const key of ['operationName','operationDescription']){const input=document.getElementById(key);if(input)input.value=values[key];}refresh();});
+            const appliedDefaults = new Map();
+            select.addEventListener('change',()=>{
+                const item = select.value && scope.__FillBARSOperationCatalog__?.[+select.value];
+                if (!item) return;
+                const setField = (field, value) => {
+                    values[field] = value;
+                    const input = document.getElementById(field);
+                    if (input) input.value = value;
+                };
+                for (const [field, value] of appliedDefaults) {
+                    if (values[field] === value) setField(field, '');
+                }
+                appliedDefaults.clear();
+                for (const [field, value] of Object.entries(item.defaults || {})) {
+                    if (String(values[field] ?? '').trim()) continue;
+                    setField(field, value);
+                    appliedDefaults.set(field, value);
+                }
+                setField('operationName', item.name);
+                setField('operationDescription', item.text);
+                refresh();
+            });
             wrapper.append(heading,select);container.append(wrapper);
         }
         const section=choiceSectionByField.get(field);

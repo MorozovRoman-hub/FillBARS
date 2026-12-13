@@ -36,6 +36,21 @@
     cursor: pointer;
 }
 
+[data-fillbars-cec="panel"] .fillbars-clinical-launch {
+    margin-inline-start: 9px;
+    min-width: 24px;
+    padding: 1px 5px;
+    border: 1px solid #7894ab;
+    border-radius: 4px;
+    background: #fff;
+    font: italic 700 15px/1.3 Georgia, serif;
+    text-decoration: none;
+}
+
+[data-fillbars-cec="panel"] .fillbars-clinical-launch:hover:not(:disabled) {
+    background: #e2edf6;
+}
+
 [data-fillbars-cec="panel"] .fillbars-cec-actions button {
     margin: 3px 6px 2px 0;
     padding: 3px 8px;

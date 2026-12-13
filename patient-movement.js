@@ -6,8 +6,11 @@
     const query = new URLSearchParams(location.search);
     const $ = id => document.getElementById(id);
     const post = Number(query.get('post'));
+    const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     let bundle;
     let roster = null;
+    let ward;
+    let wardRequest;
     let reasonCommand;
     let busy = false;
 
@@ -37,7 +40,7 @@
         return response.result;
     }
 
-    async function run(job) {
+    async function run(job, reportError = message => status(message, true)) {
         if (busy) return;
         busy = true;
         const sections = [$('open-day'), $('report'), $('reason-form')];
@@ -45,7 +48,7 @@
         try {
             await job();
         } catch (error) {
-            status(error.message, true);
+            reportError(error.message);
         } finally {
             for (const section of sections) section.inert = false;
             busy = false;
@@ -159,10 +162,51 @@
         select.disabled = dayCare;
     }
 
+    function fillPatient(row) {
+        entryFeedback();
+        $('patient-id').value = row.id;
+        $('name').value = row.name;
+        syncRosterProfile();
+        if (!$('profile').disabled) $('profile').value = row.profile || '';
+    }
+
+    function fillCandidate(row, direction) {
+        $('kind').value = direction === 'opening' ? 'opening-add' : '';
+        fillPatient(row);
+        $('time').value = $('other-post').value = '';
+        syncEntry();
+        $(direction === 'opening' ? (row.name ? 'profile' : 'name') : 'kind').focus();
+    }
+
+    function renderWardComparison(comparison, available) {
+        const status = $('ward-comparison-status');
+        if (!ward?.current && !ward?.previous) {
+            status.textContent = ward ? ward.error || 'Нет сохранённых ведомостей для сверки. Движение можно внести вручную.'
+                : 'Сверяю списки пациентов…';
+            return;
+        }
+        const previous = ward.previous ? 'В предыдущей ведомости: ' + ward.previous.length + '.' : 'Предыдущая ведомость не найдена.';
+        const current = ward.current ? (ward.live ? 'В текущем списке БАРСа: ' : 'В сохранённой ведомости выбранных суток: ') + ward.current.length + '.'
+            : 'Ведомость выбранных суток не найдена.';
+        const totals = available && comparison.comparable
+            ? ' Проверить прибытие: ' + comparison.arrivals.length + ', выбытие: ' + comparison.departures.length + '.' : '';
+        const note = ward.live ? ' Текущий список отражает момент загрузки. Сверяйте фактическое время с границами отчётных суток.' :
+            ' Сохранённая ведомость может содержать архивные строки. Проверьте фактический состав поста.';
+        status.textContent = previous + ' ' + current + totals + note;
+    }
+
     function renderRoster(view) {
+        const available = Boolean(view.zone && (view.initial || bundle.previous));
+        const comparison = core.wardComparison(view, ward || {}, Boolean(bundle.previous));
+        renderWardComparison(comparison, available);
         const known = new Map();
-        for (const row of [...view.opening, ...view.data.events]) known.set(row.id, row);
-        for (const row of roster || []) known.set(row.id, row);
+        for (const row of [
+            ...(ward?.previous || []), ...view.opening, ...view.data.events.filter(row => !row.voidReason),
+            ...(ward?.current || []), ...(roster || [])
+        ]) {
+            const existing = known.get(row.id);
+            known.set(row.id, { ...row, name: row.name || existing?.name || '', profile: row.profile || existing?.profile || '' });
+        }
         $('known-patients').replaceChildren(...[...known.values()]
             .sort((a, b) => a.name.localeCompare(b.name, 'ru')).map(row => {
                 const option = element('option', (row.dayCare ? 'ДН · ' : '') + row.name);
@@ -173,59 +217,132 @@
             const patient = known.get($('patient-id').value);
             $('name').value = patient?.name || '';
             syncRosterProfile();
+            if (!$('profile').disabled) $('profile').value = patient?.profile || '';
         };
         syncRosterProfile();
-        const differences = $('roster-differences');
-        differences.replaceChildren();
-        if (!roster || (!view.initial && !bundle.previous)) return;
-        const current = new Map(roster.map(row => [row.id, row]));
-        const expected = new Map(view.result.entries.closing.map(row => [row.id, row]));
-        for (const row of expected.values()) {
-            if (!current.has(row.id)) differences.append(element('li', 'Есть в расчётном остатке · ' + title(row)));
+
+        const rows = new Map();
+        const list = $('roster-patients');
+        const add = (row, label = '', direction = '') => {
+            if (!rows.has(row.id)) rows.set(row.id, { row, label, direction });
+        };
+        if (available) {
+            for (const row of comparison.initial) add(row, 'Из предыдущей ведомости', 'opening');
+            for (const row of comparison.arrivals) add(row, 'Проверить прибытие', 'arrival');
+            for (const row of comparison.departures) add(row, 'Проверить выбытие', 'departure');
         }
-        for (const row of roster) {
-            if (!row.unassigned && !expected.has(row.id)) differences.append(element('li', 'Есть в текущем списке БАРСа · ' + title(row)));
+        const expected = new Set(view.result.entries.closing.map(row => row.id));
+        for (const row of roster || []) {
+            const label = row.unassigned ? 'Пост не назначен' : available && !expected.has(row.id)
+                ? 'В БАРСе, требуется сверка с журналом' : '';
+            add(row, label);
         }
-        if (!differences.children.length) differences.append(element('li', 'Списки совпадают по номерам госпитализаций.'));
+        if (available && roster) {
+            const live = new Set(roster.map(row => row.id));
+            for (const row of view.result.entries.closing) {
+                if (!live.has(row.id)) add(row, 'В расчётном остатке, требуется сверка с БАРСом');
+            }
+        }
+        list.replaceChildren(...[...rows.values()].map(({ row, label, direction }) => {
+            const patient = known.get(row.id) || row;
+            const profile = core.profiles[patient.dayCare ? 'dayCare' : patient.profile];
+            const caption = patient.name ? title(patient) : 'Госпитализация № ' + patient.id;
+            const item = element('li', [caption, profile, label].filter(Boolean).join(' · '));
+            const edit = button('Редактировать', () => {
+                if (direction) return fillCandidate(patient, direction);
+                fillPatient(patient);
+                $('name').focus();
+            });
+            edit.className = 'movement-cancel';
+            edit.setAttribute('aria-label', 'Редактировать: ' + caption);
+            edit.disabled = $('edit').hidden;
+            item.append(edit);
+            return item;
+        }));
+        list.hidden = !list.children.length;
+    }
+
+    async function loadRoster() {
+        const refresh = $('load-roster');
+        if (refresh.disabled) return;
+        const status = $('roster-status');
+        refresh.disabled = true;
+        status.textContent = 'Загружаю список пациентов из БАРСа…';
+        try {
+            const { patients } = await call('roster');
+            roster = patients;
+            status.textContent = patients.length ? 'Госпитализаций: ' + patients.length + '. Обновлено ' + new Date().toLocaleString('ru-RU') + '.'
+                : 'Список пациентов этого поста пуст.';
+            if (bundle) renderRoster(core.report(bundle));
+        } catch (error) {
+            status.textContent = (roster ? 'Показан ранее загруженный список. ' : '') + error.message;
+        } finally {
+            refresh.disabled = false;
+        }
     }
 
     function syncEntry() {
         const type = $('kind').value;
         const opening = type === 'opening-add';
         $('time').required = !$('time-field').toggleAttribute('hidden', opening);
+        $('entry-period').hidden = opening;
         $('profile').required = !$('profile-field').toggleAttribute('hidden', !opening && !core.incoming(type));
         $('other-post').required = !$('other-post-field').toggleAttribute('hidden', !core.betweenPosts(type));
         $('other-post-label').textContent = type === 'postIn' ? 'С поста' : 'На пост';
         $('add-record').textContent = opening ? 'Добавить в начальный состав' : 'Добавить в журнал';
     }
 
+    function entryFeedback(message = '', error = false) {
+        const feedback = $('entry-feedback');
+        feedback.textContent = message;
+        feedback.hidden = !message;
+        feedback.toggleAttribute('data-error', error);
+    }
+
+    const displayDate = date => date.split('-').reverse().join('.');
+
+    function configureEntryPeriod(date, zone, previous) {
+        const time = $('time');
+        const { start, end } = zone ? core.period(date, zone) : {};
+        const localInput = at => core.displayTime(zone, new Date(at).toISOString()).replace(' ', 'T');
+        time.min = zone ? localInput(start) : '';
+        time.max = zone ? localInput(end - 60000) : '';
+        $('entry-period').textContent = 'Для этого отчёта укажите время с ' + displayDate(previous) + ' 08:00 до ' +
+            displayDate(date) + ' 08:00. События с 08:00 входят в следующие сутки.';
+    }
+
     function render() {
         const view = core.report(bundle);
-        const { data, initial, zone, result } = view;
+        const { data, initial, canStart, zone, result } = view;
         const confirmed = Boolean(bundle.day?.confirmed);
         const beforeFirst = bundle.bootstrapDate && bundle.date < bundle.bootstrapDate;
         const editable = Boolean(zone && !confirmed && !bundle.nextConfirmed && !beforeFirst);
         const available = Boolean(zone && (initial || bundle.previous));
+        const ended = zone && Date.now() >= core.period(bundle.date, zone).end;
         const prev = calendar.offset(bundle.date, -1);
         $('report').hidden = false;
         $('report-title').textContent = 'Пост ' + post + ' · ' + prev + ' 08:00 — ' + bundle.date + ' 08:00' + (zone ? ' · ' + zone : '');
         $('report-source').textContent = (bundle.previous ? 'Начальный состав из подтверждённого отчёта за ' + prev + '.' :
-            beforeFirst ? 'Первый отчёт журнала за ' + bundle.bootstrapDate + '.' :
-                initial ? 'Сверьте начальный состав своего поста на ' + prev + ' 08:00.' :
-                'Для баланса нужен подтверждённый отчёт за ' + prev + '.') +
+            initial ? 'Сверьте начальный состав своего поста на ' + prev + ' 08:00.' :
+                canStart ? 'За ' + prev + ' у этого поста нет отчёта. Можно задать начальный состав вручную.' :
+                beforeFirst ? 'Первый отчёт журнала за ' + bundle.bootstrapDate + '.' :
+                'Движения можно вносить сейчас. Начальный состав и итоги появятся после подтверждения отчёта за ' + prev + '.') +
+            (!bundle.previous && !initial && typeof bundle.canStart !== 'boolean'
+                ? ' Для начала с нуля обновите компонент обмена Windows.' : '') +
             (bundle.nextConfirmed ? ' Для исправления откройте следующие подтверждённые сутки.' : '') +
             (data.reason ? ' Последнее исправление: ' + data.reason : '');
         status(confirmed ? 'Отчёт поста ' + post + ' подтверждён · ' + data.signature :
-            zone ? 'Черновик' + (bundle.day ? ' сохранён в общей папке.' : '.') :
+            zone ? (ended ? 'Сутки завершились. Сверьте записи перед подтверждением.' : 'Сутки открыты для записи движений.') +
+                (bundle.day ? ' Черновик сохранён в общей папке.' : '') :
                 'Откройте дату первого отчёта и задайте согласованный часовой пояс отделения.');
         $('zone-form').hidden = Boolean(zone || !initial);
+        $('start-report').hidden = !zone || !canStart;
         $('edit').hidden = !editable;
         $('reopen-report').hidden = !confirmed || bundle.nextConfirmed;
         $('google-form').hidden = !confirmed;
         $('plan-operations').hidden = !confirmed && (!editable || !available);
         $('operations-count').readOnly = confirmed && core.validOperationCount(data.plannedOperations);
         $('confirm-form').hidden = !editable || !available;
-        const ended = zone && Date.now() >= core.period(bundle.date, zone).end;
         $('confirm-report').disabled = Boolean(!ended || result.errors.length);
         $('confirm-report').title = !ended ? 'Отчётные сутки ещё не закончились.' :
             result.errors.length ? 'Сначала устраните расхождения.' : '';
@@ -236,52 +353,84 @@
             title(row) + (row.at ? ' · ' + core.displayTime(zone, row.at) : '') + ' · ' + row.reason)));
         $('kind').querySelector('[value="opening-add"]').hidden = !initial;
         if (!initial && $('kind').value === 'opening-add') $('kind').value = 'admit';
+        configureEntryPeriod(bundle.date, zone, prev);
         syncEntry();
         renderRoster(view);
         renderHistory(data, zone, editable, initial);
         renderSummary(result, zone, available);
     }
 
-    async function loadDay() {
+    async function loadDay(mode) {
         if (!core.validPost(post)) throw new Error('Выберите свой пост в температурном листе и откройте журнал.');
-        const date = $('date').value;
+        const currentZone = (bundle && core.report(bundle).zone) || localZone;
+        let date = mode ? core.shiftDates(currentZone)[mode] : $('date').value;
         status('Читаю отчётные сутки из общей папки…');
-        const next = await call('movement-read', { date });
+        let next = await call('movement-read', { date });
+        const zone = core.report(next).zone || currentZone;
+        if (mode) {
+            const dateInWardZone = core.shiftDates(zone)[mode];
+            if (date !== dateInWardZone) {
+                date = dateInWardZone;
+                next = await call('movement-read', { date });
+            }
+        }
+        $('date').value = date;
+        const comparison = call('movement-ward', { date, zone })
+            .then(result => result || {}, error => ({ error: 'Сверка с ведомостью недоступна. ' + error.message }));
         if (bundle?.date !== date) {
             $('time').value = '';
             $('patient-id').value = $('name').value = '';
             $('zone-form').reset();
             $('google-form').reset();
+            if (!$('kind').value) $('kind').value = 'admit';
         }
         bundle = next;
+        entryFeedback();
+        ward = null;
+        wardRequest = comparison;
         $('signature').value = bundle.day?.data.signature || '';
         $('operations-count').value = bundle.day?.data.plannedOperations ?? '';
         $('checked').checked = false;
         render();
+        void comparison.then(result => {
+            if (wardRequest !== comparison) return;
+            ward = result;
+            render();
+        });
     }
 
-    $('date').value = query.get('date') || calendar.day();
-    $('kind').append(new Option('Начальный состав', 'opening-add'),
+    const requestedDate = query.get('date');
+    $('date').value = requestedDate || core.shiftDates(localZone).current;
+    const chooseMovement = new Option('Выберите вид движения', '');
+    chooseMovement.hidden = true;
+    $('kind').append(chooseMovement, new Option('Начальный состав', 'opening-add'),
         ...Object.entries(core.types).map(([key, label]) => new Option(label, key)));
+    $('kind').value = 'admit';
     $('profile').append(new Option('Выберите профиль', ''), ...Object.entries(core.profiles).map(([key, label]) => new Option(label, key)));
     $('other-post').append(new Option('Выберите пост', ''),
         ...[1, 2, 3].filter(other => other !== post).map(other => new Option('Пост ' + other, other)));
     $('kind').onchange = syncEntry;
     $('date').oninput = () => { $('report').hidden = bundle?.date !== $('date').value; };
     $('open-day').onsubmit = event => { event.preventDefault(); void run(loadDay); };
+    $('current-shift').onclick = () => run(() => loadDay('current'));
+    $('finished-shift').onclick = () => run(() => loadDay('finished'));
+    $('start-report').onclick = () => run(async () => {
+        await save({ type: 'start' });
+        $('kind').value = 'opening-add';
+        syncEntry();
+        $('patient-id').focus();
+    });
     $('zone-form').onsubmit = event => {
         event.preventDefault();
         void run(() => save({ type: 'zone', zone: $('zone').value.trim() }));
     };
-    $('load-roster').onclick = () => run(async () => {
-        const { patients } = await call('roster');
-        roster = patients;
-        $('roster-status').textContent = 'Список получен ' + new Date().toLocaleString('ru-RU') +
-            ' · госпитализаций: ' + patients.length + '. Чтобы подставить ФИО, выберите госпитализацию из списка.';
-        renderRoster(core.report(bundle));
-    });
+    $('load-roster').onclick = loadRoster;
+    $('roster-details').ontoggle = () => {
+        if ($('roster-details').open) void loadRoster();
+    };
     $('entry-form').onsubmit = event => {
         event.preventDefault();
+        entryFeedback();
         void run(async () => {
             const type = $('kind').value;
             syncRosterProfile();
@@ -290,9 +439,23 @@
             await save(type === 'opening-add' ? { type, patient } : { type: 'event', event: row });
             $('patient-id').value = $('name').value = '';
             syncRosterProfile();
+            entryFeedback(type === 'opening-add' ? 'Пациент добавлен в начальный состав.' : 'Запись добавлена в журнал.');
             $('patient-id').focus();
-        });
+        }, message => entryFeedback(message, true));
     };
+    $('entry-form').oninput = () => entryFeedback();
+    $('entry-form').addEventListener('invalid', event => {
+        const field = event.target;
+        if ($('entry-form').querySelector(':invalid') !== field) return;
+        if (field.id === 'time' && (field.validity.rangeUnderflow || field.validity.rangeOverflow)) {
+            const reportDate = core.reportDateForLocal(field.value);
+            entryFeedback('Время события вне этих отчётных суток. Для этого события откройте отчёт за ' +
+                displayDate(reportDate) + '.', true);
+        } else {
+            const label = field.labels?.[0]?.firstChild?.textContent.trim();
+            entryFeedback((label ? label + '. ' : '') + field.validationMessage, true);
+        }
+    }, true);
     $('confirm-form').onsubmit = event => {
         event.preventDefault();
         if (!$('operations-count').reportValidity()) return;
@@ -320,5 +483,5 @@
             $('checked').checked = false;
         });
     };
-    void run(loadDay);
+    void run(() => loadDay(requestedDate ? undefined : 'current'));
 })();
