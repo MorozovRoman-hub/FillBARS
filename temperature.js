@@ -69,9 +69,20 @@
         return date.split('-').reverse().join('.');
     }
 
+    function getRandomTemperature() {
+        // Диапазон 36,3–36,7 с шагом 0,1, оба края включительно
+         const min = 36.3;
+         const max = 36.7;
+         const step = 0.1;
+         const steps = Math.round((max - min) / step); // 4 варианта: 36.3, 36.4, 36.5, 36.6, 36.7
+         const value = min + Math.floor(Math.random() * (steps + 1)) * step;
+         return value.toFixed(1); // строка вида "36.4" — удобно для input
+    }
+
+
     function applySuggestedTemperature(input) {
         if (input.value.trim()) return false;
-        input.value = suggestedTemperature;
+        input.value = getRandomTemperature();
         input.dispatchEvent(new Event('input'));
         return true;
     }
