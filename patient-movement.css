@@ -26,3 +26,24 @@ dialog::backdrop { background: rgb(23 44 53 / 35%); }
     #plan-operations { display: none !important; }
     #ward-comparison { display: none !important; }
 }
+
+#number-actions { align-items: center; gap: 8px; }
+#save-counts { color: white; background: #1f6270; }
+#counts-state, #counts-check { font-weight: 600; color: #825000; }
+#counts-check:empty { display: none; }
+#summary input { text-align: center; width: 4.2em; padding: 5px 2px; font-variant-numeric: tabular-nums; }
+#summary input[data-manual] { background: #fff3cc; border-color: #b37a16; }
+#summary input:invalid { outline: 2px solid #ad3443; }
+#summary input:focus { outline: 2px solid #187988; }
+#summary .movement-total button { background: #d7ecf0; border-color: transparent; font-weight: 700; }
+#summary tbody th { text-align: left; }
+#summary td { padding: 4px; }
+#summary tr:hover { background-color: #f0f8fa; }
+#summary tr[data-unknown] { background: #fff6dd; }
+@media print {
+    #number-actions { display: none !important; }
+    #summary input, #summary button { display: inline-block; color: black; border: 0; background: transparent; padding: 0; }
+    #summary input { width: 3em; appearance: textfield; }
+    #summary { min-width: 0; width: 100%; }
+    #summary th { overflow-wrap: anywhere; }
+}

@@ -35,9 +35,16 @@
                 </label>
                 <button type="submit">Задать часовой пояс</button>
             </form>
+            <div id="number-actions" class="toolbar">
+                <button type="button" id="save-counts">Сохранить цифры</button>
+                <button type="button" id="reset-counts">Сбросить поправки</button>
+                <span id="counts-state" role="status"></span>
+            </div>
+            <p id="counts-source" class="movement-hint"></p>
             <div class="movement-table" tabindex="0" role="region" aria-label="Суточная сводка">
                 <table id="summary"><thead></thead><tbody></tbody></table>
             </div>
+            <p id="counts-check" role="status"></p>
             <section id="issues" hidden>
                 <h3>Расхождения в журнале</h3>
                 <ul id="issues-list"></ul>
@@ -65,6 +72,7 @@
                     <label>ФИО пациента <input id="name" maxlength="200" required></label>
                     <label id="profile-field">Профиль <select id="profile"></select></label>
                     <label id="other-post-field"><span id="other-post-label"></span> <select id="other-post"></select></label>
+                    <button id="clear-entry" type="button">Очистить ввод</button>
                     <button id="add-record" type="submit">Добавить в журнал</button>
                 </form>
                 <p id="entry-period" class="movement-hint" hidden></p>
@@ -102,7 +110,7 @@
         <dialog id="reason-dialog" aria-labelledby="reason-title">
             <h2 id="reason-title"></h2>
             <form id="reason-form">
-                <label>Причина <input id="reason" maxlength="300" required></label>
+                <label><span id="reason-label">Причина</span> <input id="reason" maxlength="300" required></label>
                 <div class="toolbar">
                     <button type="submit">Сохранить исправление</button>
                     <button type="button" id="cancel-reason">Отмена</button>

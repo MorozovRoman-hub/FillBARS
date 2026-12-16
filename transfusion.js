@@ -90,22 +90,6 @@
         return new URLSearchParams(globalScope.location.search).get('payload') || '';
     }
 
-    function readPayload() {
-        const key = getPayloadKey();
-        if (!key) {
-            return null;
-        }
-
-        try {
-            const rawPayload = globalScope.localStorage.getItem(key);
-            globalScope.localStorage.removeItem(key);
-            return rawPayload ? JSON.parse(rawPayload) : null;
-        } catch (error) {
-            console.error('Не удалось открыть протокол трансфузии', error);
-            return null;
-        }
-    }
-
     function normalizeDateForInput(value) {
         const rawValue = String(value || '').trim();
         if (!rawValue) {
@@ -131,7 +115,11 @@
     }
 
     function defaultProtocolDate(payload) {
-        return normalizeDateForInput(payload?.generatedAt) || new Date().toISOString().slice(0, 10);
+        const generated = payload?.generatedAt;
+        if (generated && !generated.includes('T')) return normalizeDateForInput(generated);
+        const date = new Date(generated || Date.now());
+        if (!Number.isFinite(date.getTime())) return '';
+        return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     }
 
     function syncPrintSelectValue(selectId, outputId) {
@@ -297,8 +285,8 @@
     };
     globalScope.__FillBARSTransfusionProtocol__ = api;
 
-    globalScope.document.addEventListener('DOMContentLoaded', () => {
-        const payload = readPayload();
+    globalScope.document.addEventListener('DOMContentLoaded', async () => {
+        const payload = getPayloadKey() ? await globalThis.FillBARSDocuments.take(getPayloadKey(), 'barsTransfusionPayload:') : null;
         render(payload);
 
         globalScope.document.getElementById('printButton')?.addEventListener('click', () => globalScope.print());

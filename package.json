@@ -1,10 +1,10 @@
 {
   "name": "fillbars-card",
-  "version": "6.2.22",
+  "version": "6.2.26",
   "private": true,
   "description": "Локальные проверки расширения FillBARS Card; сборка для установки не нужна.",
   "scripts": {
-    "test": "node --test tests/card-*.test.js",
+    "test": "node --test --test-concurrency=1 tests/card-*.test.js",
     "test:upstream": "node tests/runtime-injection-check.js",
     "check": "node tests/card-package-check.js"
   },

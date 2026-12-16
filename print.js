@@ -2,22 +2,6 @@ function getPayloadKey() {
     return new URLSearchParams(window.location.search).get('payload') || '';
 }
 
-function readPayload() {
-    const key = getPayloadKey();
-    if (!key) {
-        return null;
-    }
-
-    try {
-        const rawPayload = localStorage.getItem(key);
-        localStorage.removeItem(key);
-        return rawPayload ? JSON.parse(rawPayload) : null;
-    } catch (error) {
-        console.error('Не удалось открыть лист назначений', error);
-        return null;
-    }
-}
-
 function formatDate(value) {
     if (!value) {
         return '';
@@ -152,8 +136,8 @@ function render(payload) {
     );
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-    render(readPayload());
+document.addEventListener('DOMContentLoaded', async () => {
+    render(getPayloadKey() ? await globalThis.FillBARSDocuments.take(getPayloadKey(), 'barsPrintPayload:') : null);
     document.getElementById('printButton').addEventListener('click', () => window.print());
     document.getElementById('closeButton').addEventListener('click', () => window.close());
 });

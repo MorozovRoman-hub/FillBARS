@@ -13,6 +13,26 @@
     let wardRequest;
     let reasonCommand;
     let busy = false;
+    const drafts = new Map();
+    const draftFields = ['kind', 'time', 'patient-id', 'name', 'profile', 'other-post', 'signature', 'operations-count'];
+    let entryDirty = false;
+    let reportDirty = false;
+    let corrections = {};
+    let numbersDirty = false;
+    const dirty = () => entryDirty || reportDirty || numbersDirty;
+    function rememberDraft() {
+        if (!bundle) return;
+        if (!dirty()) return drafts.delete(bundle.date);
+        drafts.set(bundle.date, {
+            values: Object.fromEntries(draftFields.map(id => [id, $(id).value])),
+            entryDirty, reportDirty, numbersDirty, corrections: { ...corrections }, revision: bundle.day?.revision
+        });
+    }
+    window.addEventListener('beforeunload', event => {
+        if (dirty() || drafts.size) { event.preventDefault(); event.returnValue = ''; }
+    });
+    $('entry-form').addEventListener('input', () => { entryDirty = true; });
+    for (const id of ['signature', 'operations-count']) $(id).addEventListener('input', () => { reportDirty = true; });
 
     function element(tag, text) {
         const node = document.createElement(tag);
@@ -58,6 +78,9 @@
     function requestReason(title, command) {
         reasonCommand = command;
         $('reason-title').textContent = title;
+        const optional = command.type === 'void';
+        $('reason').required = !optional;
+        $('reason-label').textContent = optional ? 'Причина (необязательно)' : 'Причина';
         $('reason').value = '';
         $('reason-dialog').showModal();
     }
@@ -76,15 +99,19 @@
             if (latest?.day?.revision !== request.revision) throw error;
             bundle = latest;
         }
+        if (command.type === 'numbers' || command.type === 'confirm') {
+            numbersDirty = false;
+            corrections = { ...bundle.day.data.corrections };
+        }
         render();
     }
 
     function title(row) {
-        return row.name + ' · № ' + row.id;
+        return (row.name || 'Госпитализация') + ' · № ' + row.id;
     }
 
     function displayPatient(row) {
-        return title(row) + ' · ' + core.profiles[row.profile] + ' · пост ' + row.post;
+        return title(row) + ' · ' + (core.profiles[row.profile] || 'Без профиля') + ' · пост ' + (row.post || post);
     }
 
     function showPatients(label, rows, key, zone) {
@@ -98,7 +125,46 @@
         $('list-dialog').showModal();
     }
 
-    function renderSummary(result, zone, available) {
+    function numbers() {
+        return core.countTable(bundle, ward || {}, corrections);
+    }
+
+    function updateTotals() {
+        const { totals, counts } = numbers();
+        const invalid = $('summary').querySelector('input:invalid');
+        for (const cell of $('summary').querySelectorAll('[data-total]')) {
+            cell.textContent = invalid ? '—' : totals[cell.dataset.total];
+        }
+        const warnings = [];
+        if (invalid) warnings.push('Введите целые числа от нуля. Пустая ячейка не равна нулю.');
+        else {
+            if (counts['unknown.closing']) warnings.push('Без профиля на конец суток — ' + counts['unknown.closing'] +
+                '. Распределите по профилям и обнулите остаток в строке «Без профиля».');
+            const balance = totals.opening + totals.admit + totals.transferIn + totals.postIn
+                - totals.transferOut - totals.discharge - totals.death - totals.postOut;
+            if (balance !== totals.closing) warnings.push('По движениям на конец суток получается ' + balance +
+                ', в таблице — ' + totals.closing + '. Проверьте поступления, выбытия и переводы.');
+        }
+        $('counts-check').textContent = warnings.join(' ');
+        $('counts-state').textContent = numbersDirty ? 'Есть несохранённые изменения' :
+            Object.keys(corrections).length ? 'Ручные поправки сохранены' : '';
+        $('save-counts').disabled = !numbersDirty || Boolean(invalid) || !ward;
+        $('reset-counts').disabled = !Object.keys(corrections).length && !numbersDirty;
+    }
+
+    function renderSummary(zone, editable) {
+        const { automatic, counts, entries, fromSheet, fromPrevious } = numbers();
+        const confirmed = bundle.day?.confirmed;
+        $('number-actions').hidden = !editable;
+        if (!zone && !confirmed) $('report-source').textContent += ' Для ввода цифр подтвердите часовой пояс.';
+        $('counts-source').textContent = confirmed ? 'Подтверждённая сводка. Для изменения откройте отчёт для исправления.' :
+            (!ward ? 'Загрузка температурной ведомости… ' : ward.error ? ward.error + ' Итоги рассчитаны по журналу. ' :
+                (fromPrevious ? 'Начало — предыдущий температурный лист. ' : 'Начало — журнал движения. ') +
+                (fromSheet ? 'Конец — сохранённый температурный лист за ' + displayDate(bundle.date) + '. ' :
+                    'Нет сохранённого листа за выбранную дату. Конец рассчитан по журналу. ') +
+                (ward.previousUnavailable ? 'Вчерашний лист недоступен. ' : '') +
+                'Движения — по записям журнала. ') +
+            (editable ? 'Введите число в ячейку. Жёлтым отмечены поправки. Списки пациентов при этом не меняются.' : '');
         const columns = Object.entries(core.columns);
         const table = $('summary');
         table.tHead.replaceChildren();
@@ -110,23 +176,68 @@
         }
         const body = table.tBodies[0];
         body.replaceChildren();
-        for (const [profile, label] of [...Object.entries(core.profiles), ['', 'Итого по посту']]) {
-            const filtered = core.summary(result, profile);
+        for (const [profile, label] of [...Object.entries(core.countProfiles), ['', 'Итого по посту']]) {
+            if (profile === 'unknown' && !columns.some(([key]) => automatic['unknown.' + key] || counts['unknown.' + key])) continue;
             const row = body.insertRow();
             row.classList.toggle('movement-total', !profile);
+            if (profile === 'unknown') row.dataset.unknown = '';
             const th = element('th', label);
             th.scope = 'row';
             row.append(th);
             for (const [key, column] of columns) {
                 const cell = row.insertCell();
-                if (!available) { cell.textContent = '—'; continue; }
-                const count = button(String(filtered[key].length), () => showPatients(label + ' · ' + column, filtered[key], key, zone));
-                count.className = 'movement-count';
-                count.setAttribute('aria-label', label + ' · ' + column + ' · ' + filtered[key].length);
-                cell.append(count);
+                const id = profile + '.' + key;
+                if (!profile || !editable) {
+                    const rows = entries[key].filter(r => !profile || (core.profiles[r.profile] ? r.profile : 'unknown') === profile);
+                    const count = button(String(counts[id] ?? rows.length), () =>
+                        showPatients(label + ' · ' + column + ' · поимённых записей ' + rows.length, rows, key, zone));
+                    count.className = 'movement-count';
+                    count.title = 'Показать поимённые записи без числовых поправок';
+                    if (!profile) count.dataset.total = key;
+                    cell.append(count);
+                    continue;
+                }
+                const input = document.createElement('input');
+                input.type = 'number';
+                input.min = '0';
+                input.max = String(Number.MAX_SAFE_INTEGER);
+                input.step = '1';
+                input.required = true;
+                input.disabled = !ward;
+                input.inputMode = 'numeric';
+                input.dataset.cell = id;
+                input.setAttribute('aria-label', label + ' · ' + column);
+                input.title = 'Автоматически — ' + automatic[id] + '. Чтобы снять поправку, введите это число.';
+                input.value = counts[id];
+                input.toggleAttribute('data-manual', Object.hasOwn(corrections, id));
+                input.onfocus = () => input.select();
+                input.oninput = () => {
+                    numbersDirty = true;
+                    $('checked').checked = false;
+                    if (input.validity.valid) {
+                        if (input.valueAsNumber === automatic[id]) delete corrections[id];
+                        else corrections[id] = input.valueAsNumber;
+                    }
+                    input.toggleAttribute('data-manual', Object.hasOwn(corrections, id));
+                    updateTotals();
+                };
+                cell.append(input);
             }
         }
+        updateTotals();
     }
+
+    $('save-counts').onclick = () => run(async () => {
+        await save({ type:'numbers', corrections });
+        status('Цифры за ' + displayDate(bundle.date) + ' сохранены в общей папке.');
+    });
+    $('reset-counts').onclick = () => {
+        if (!confirm('Снять все числовые поправки за эти сутки? Чтобы сохранить результат, нажмите «Сохранить цифры».')) return;
+        corrections = {};
+        numbersDirty = true;
+        $('checked').checked = false;
+        render();
+    };
 
     function renderHistory(data, zone, editable, initial) {
         $('initial-entries').hidden = !initial;
@@ -163,6 +274,7 @@
     }
 
     function fillPatient(row) {
+        entryDirty = true;
         entryFeedback();
         $('patient-id').value = row.id;
         $('name').value = row.name;
@@ -326,7 +438,7 @@
             initial ? 'Сверьте начальный состав своего поста на ' + prev + ' 08:00.' :
                 canStart ? 'За ' + prev + ' у этого поста нет отчёта. Можно задать начальный состав вручную.' :
                 beforeFirst ? 'Первый отчёт журнала за ' + bundle.bootstrapDate + '.' :
-                'Движения можно вносить сейчас. Начальный состав и итоги появятся после подтверждения отчёта за ' + prev + '.') +
+                'Движения можно вносить сейчас. Для подтверждения закройте отчёт за ' + prev + '.') +
             (!bundle.previous && !initial && typeof bundle.canStart !== 'boolean'
                 ? ' Для начала с нуля обновите компонент обмена Windows.' : '') +
             (bundle.nextConfirmed ? ' Для исправления откройте следующие подтверждённые сутки.' : '') +
@@ -336,6 +448,7 @@
                 (bundle.day ? ' Черновик сохранён в общей папке.' : '') :
                 'Откройте дату первого отчёта и задайте согласованный часовой пояс отделения.');
         $('zone-form').hidden = Boolean(zone || !initial);
+        if (!zone && !$('zone').value) $('zone').value = localZone;
         $('start-report').hidden = !zone || !canStart;
         $('edit').hidden = !editable;
         $('reopen-report').hidden = !confirmed || bundle.nextConfirmed;
@@ -357,7 +470,7 @@
         syncEntry();
         renderRoster(view);
         renderHistory(data, zone, editable, initial);
-        renderSummary(result, zone, available);
+        renderSummary(zone, editable);
     }
 
     async function loadDay(mode) {
@@ -374,17 +487,31 @@
                 next = await call('movement-read', { date });
             }
         }
+        rememberDraft();
+        const draft = drafts.get(date);
+        if (draft && (draft.revision !== next.day?.revision || next.day?.confirmed || next.nextConfirmed) &&
+            !confirm('Отчёт изменился. Удалить незавершённый ввод за ' + displayDate(date) + ' и загрузить новые данные?')) {
+            $('date').value = bundle.date;
+            drafts.delete(bundle.date);
+            render();
+            return;
+        }
+        drafts.delete(date);
+        entryDirty = reportDirty = false;
         $('date').value = date;
-        const comparison = call('movement-ward', { date, zone })
+        const comparison = call('movement-ward', { date, zone, previousRevision:next.previous?.revision })
             .then(result => result || {}, error => ({ error: 'Сверка с ведомостью недоступна. ' + error.message }));
-        if (bundle?.date !== date) {
+        if (bundle?.date !== date || draft) {
             $('time').value = '';
             $('patient-id').value = $('name').value = '';
             $('zone-form').reset();
             $('google-form').reset();
-            if (!$('kind').value) $('kind').value = 'admit';
+            $('kind').value = 'admit';
+            $('profile').value = $('other-post').value = '';
         }
         bundle = next;
+        corrections = { ...next.day?.data.corrections };
+        numbersDirty = false;
         entryFeedback();
         ward = null;
         wardRequest = comparison;
@@ -392,6 +519,17 @@
         $('operations-count').value = bundle.day?.data.plannedOperations ?? '';
         $('checked').checked = false;
         render();
+        if (draft && draft.revision === next.day?.revision && !next.day?.confirmed && !next.nextConfirmed) {
+            for (const id of draftFields) $(id).value = draft.values[id];
+            entryDirty = draft.entryDirty;
+            reportDirty = draft.reportDirty;
+            numbersDirty = draft.numbersDirty;
+            corrections = draft.corrections;
+            renderSummary(zone, !$('edit').hidden);
+            syncRosterProfile();
+            syncEntry();
+            entryFeedback('Восстановлен незавершённый ввод за эти сутки. Сверьте данные перед добавлением.');
+        }
         void comparison.then(result => {
             if (wardRequest !== comparison) return;
             ward = result;
@@ -409,7 +547,16 @@
     $('profile').append(new Option('Выберите профиль', ''), ...Object.entries(core.profiles).map(([key, label]) => new Option(label, key)));
     $('other-post').append(new Option('Выберите пост', ''),
         ...[1, 2, 3].filter(other => other !== post).map(other => new Option('Пост ' + other, other)));
-    $('kind').onchange = syncEntry;
+    $('clear-entry').onclick = () => {
+        if (entryDirty && !confirm('Очистить незавершённую запись о движении?')) return;
+        $('entry-form').reset();
+        $('kind').value = 'admit';
+        entryDirty = false;
+        syncRosterProfile();
+        syncEntry();
+        entryFeedback();
+    };
+    $('kind').onchange = () => { entryDirty = true; syncEntry(); };
     $('date').oninput = () => { $('report').hidden = bundle?.date !== $('date').value; };
     $('open-day').onsubmit = event => { event.preventDefault(); void run(loadDay); };
     $('current-shift').onclick = () => run(() => loadDay('current'));
@@ -437,6 +584,7 @@
             const patient = { id: $('patient-id').value.trim(), name: $('name').value, profile: $('profile').value };
             const row = { ...patient, type, time: $('time').value, otherPost: Number($('other-post').value) };
             await save(type === 'opening-add' ? { type, patient } : { type: 'event', event: row });
+            entryDirty = false;
             $('patient-id').value = $('name').value = '';
             syncRosterProfile();
             entryFeedback(type === 'opening-add' ? 'Пациент добавлен в начальный состав.' : 'Запись добавлена в журнал.');
@@ -459,8 +607,17 @@
     $('confirm-form').onsubmit = event => {
         event.preventDefault();
         if (!$('operations-count').reportValidity()) return;
-        void run(() => save({ type: 'confirm', checked: $('checked').checked, signature: $('signature').value,
-            plannedOperations: $('operations-count').valueAsNumber }));
+        if (entryDirty) {
+            entryFeedback('Завершите запись о движении или очистите её перед подтверждением.', true);
+            $('patient-id').focus();
+            return;
+        }
+        const invalid = $('summary').querySelector('input:invalid');
+        if (invalid) return invalid.reportValidity();
+        if (!ward) return status('Дождитесь загрузки ведомости.', true);
+        if (ward.error && !confirm('Не удалось получить ведомость. Подтвердить сводку по журналу и ручным поправкам?')) return;
+        void run(() => save({ type: 'confirm', corrections, counts:numbers().counts, checked: $('checked').checked, signature: $('signature').value,
+            plannedOperations: $('operations-count').valueAsNumber }).then(() => { reportDirty = false; }));
     };
     $('reopen-report').onclick = () => requestReason('Открыть отчёт для исправления', { type: 'reopen' });
     $('google-form').onsubmit = event => {

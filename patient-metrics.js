@@ -297,7 +297,7 @@
         }
         const age = clean(demographics?.AGE);
         return {
-            expires: Date.now() + (labs && constitution ? 300_000 : 60_000),
+            checkedAt: Date.now(), expires: Date.now() + (labs && constitution ? 300_000 : 60_000),
             labsAvailable: !!labs,
             repeatDates: repeatDates(labs || []),
             constitutionAvailable: !!constitution,
@@ -354,7 +354,7 @@
         }
         const items = metrics(entry, data);
         const sources = [data.creatinine, data.hemoglobin, data.glucose, null, ...data.extraLabs];
-        const signature = JSON.stringify([entry.key, items, sources.map(source => source?.sourceId)]);
+        const signature = JSON.stringify([entry.key, data.checkedAt, items, sources.map(source => source?.sourceId)]);
         if (current && signatures.get(current) === signature) return;
         const badge = document.createElement('span');
         badge.dataset.fillbarsPatientMetrics = '';
@@ -402,6 +402,21 @@
             }
             badge.append(item);
         }
+        const refresh = document.createElement('button');
+        refresh.type = 'button';
+        refresh.style.cssText = 'background:#fff;border:1px solid #9db8c6;color:#21445a;border-radius:4px;padding:0 4px;cursor:pointer;font:11px Arial';
+        refresh.textContent = '↻ ' + new Date(data.checkedAt).toLocaleTimeString('ru-RU', { hour:'2-digit', minute:'2-digit' });
+        refresh.title = 'Время проверки в БАРС. Нажмите для обновления показателей пациента';
+        refresh.addEventListener('mousedown', event => event.stopPropagation());
+        refresh.onclick = event => {
+            event.stopPropagation();
+            if (!enabled || !currentPatients().some(p => p.row === entry.row && p.key === entry.key)) return;
+            refresh.disabled = true;
+            refresh.textContent = 'Обновление…';
+            data.expires = 0;
+            scan();
+        };
+        badge.append(refresh);
         if (current) {
             if (current.contains(tooltipAnchor)) hideTooltip();
             current.replaceWith(badge);

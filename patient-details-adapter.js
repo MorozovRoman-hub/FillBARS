@@ -1,6 +1,6 @@
 (function(scope) {
     'use strict';
-    const VERSION='6.2.22', CARD='Persmedcard/persmedcard_edit';
+    const VERSION='6.2.26', CARD='Persmedcard/persmedcard_edit';
     const normalize=value=>String(value??'').replace(/\s+/g,' ').trim();
     function pageOf(card,win) {
         const direct=card?.form?.page||card?.jsParent?.page||card?.DForm?.page;

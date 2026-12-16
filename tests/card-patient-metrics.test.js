@@ -384,7 +384,8 @@ for (const gridName of ['gridHealingDoctor', 'gridDutyDoctor', 'gridPatsInObserv
         assert.equal(bilirubin.textContent, 'Билирубин общ. 17,2');
         assert.equal(leukocytes.textContent, 'Лейкоциты 12,6');
         assert.match(leukocytes.title, /10\^9\/л/);
-        assert.equal(original.children.length, 8);
+        assert.equal(original.querySelectorAll(':scope > span').length, 8);
+        assert.match(original.querySelector('button').textContent, /^↻ \d\d:\d\d$/);
         assert.equal(protein.textContent, 'об.бел 54,2');
         assert.equal(protein.style.color, 'rgb(153, 27, 27)');
         assert.match(protein.title, /г\/л.*10\.11\.2026/);
@@ -402,6 +403,10 @@ for (const gridName of ['gridHealingDoctor', 'gridDutyDoctor', 'gridPatsInObserv
         assert.equal(requests[0].query.session_cache, 'runtime-session');
         assert.equal(requests[0].query.cache, 'runtime-cache');
         assert.match(requests[1].headers.Method, /^POST getdata\.php\?.* HTTP\/1\.1$/);
+        original.querySelector('button').click();
+        await tick();
+        assert.equal(requests.filter(r => r.params.DataSet === 'DS_ANALYSES').length, 2);
+        assert.notEqual(badge(), original);
         update(false);
         assert.equal(badge(), null);
     });

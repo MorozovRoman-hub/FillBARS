@@ -25,6 +25,7 @@
         if (!core.validPost(bundle.post)) throw new Error('Откройте отчёт поста заново.');
         const { result } = core.report(bundle);
         if (result.errors.length) throw new Error('Сверьте расхождения в отчёте перед открытием формы.');
+        const { counts, totals } = core.countTable(bundle);
         const plannedOperations = bundle.day.data.plannedOperations ?? enteredOperations;
         if (!core.validOperationCount(plannedOperations)) throw new Error('Введите целое число пациентов, готовящихся к операции, или 0.');
         const url = new URL(form);
@@ -35,11 +36,10 @@
         set(fields.signature, bundle.day.data.signature);
         set(fields.plannedOperations, plannedOperations);
         for (const column of ['closing', 'transferIn', 'transferOut', 'death']) {
-            set(fields[column], result.entries[column].length);
+            set(fields[column], totals[column]);
         }
         for (const [profile, ids] of Object.entries(profiles)) {
-            const rows = core.summary(result, profile);
-            profileColumns.forEach((column, index) => set(ids[index], rows[column].length));
+            profileColumns.forEach((column, index) => set(ids[index], counts[profile + '.' + column]));
         }
         return url.href;
     }

@@ -68,9 +68,7 @@
             await chrome.storage.session.remove(key);
             if (saved && Date.now() - saved.generatedAt <= 600000) payload = saved;
         } else if (key?.startsWith('fillbars-medical-')) {
-            payload = JSON.parse(localStorage.getItem(key) || '{}');
-            localStorage.removeItem(key);
-            if (Date.now() - Date.parse(payload.generatedAt) > 600000) payload = {};
+            payload = await scope.FillBARSDocuments.take(key, 'fillbars-medical-') || {};
         }
     } catch (_) { /* Blank form remains available. */ }
     const template=scope.__FillBARSMedicalTemplates__[kind];

@@ -47,29 +47,44 @@
             departments: Array.isArray(saved.departments) ? saved.departments : defaultDepartments };
     }
 
-    async function movementWard(origin, options, tabId, date, post, zone) {
+    async function movementWard(origin, options, tabId, date, post, zone, previousRevision) {
         const previousDate = core.offset(date, -1);
         const read = date => sendNative(origin, options, { op: 'read', date, post });
         const dates = globalThis.FillBARSPatientMovement.shiftDates(zone);
         const roster = date === dates.today || date === dates.current
             ? capture(tabId, null, 'roster', options.departments).then(lists => lists.length === 1 ? lists[0] : null, () => null)
             : null;
-        const [previous, current, live] = await Promise.all([read(previousDate), read(date), roster]);
+        const [previous, current, live, prior] = await Promise.all([
+            read(previousDate).catch(() => null), read(date), roster,
+            previousRevision ? sendNative(origin, options, { op:'movement-post-read', date:previousDate, post }) : null
+        ]);
+        if (previousRevision && prior?.day?.revision !== previousRevision) {
+            throw new Error('Вчерашний отчёт изменился. Откройте сутки заново.');
+        }
         const snapshot = async (result, date, patients) => {
-            if (!result.sheet && !patients) return null;
+            if (!result || (!result.sheet && !patients)) return null;
             const key = 'temperature-ward:' + origin + ':' + post + ':' + date;
             const copy = (await chrome.storage.local.get(key).catch(() => ({})))[key];
             const names = new Map((copy?.path?.toLowerCase() === options.path.toLowerCase() ? copy.rows || [] : [])
                 .map(row => [row.id, row.name]));
             const saved = new Map((result.sheet?.rows || []).map(row => [row.id, row]));
             const placements = new Map((result.placements || []).map(row => [row.id, row.post]));
+            // Only a matching revision can complete the shared sheet with locally saved blank rows.
+            if (!patients && copy?.revision && !copy.pending && copy.revision === result.sheet?.revision &&
+                copy.path?.toLowerCase() === options.path.toLowerCase()) {
+                for (const row of copy.rows || []) if (!saved.has(row.id)) saved.set(row.id, row);
+            }
             return rowsForPost(patients, saved, names, placements, result.profiles, post);
         };
-        const liveUsesPrevious = live && dates.today === previousDate;
+        const liveUsesPrevious = live && previous && dates.today === previousDate;
+        const sheet = await snapshot(current, date, null);
         return {
             previous: await snapshot(previous, previousDate, null),
             current: await snapshot(liveUsesPrevious ? previous : current, liveUsesPrevious ? previousDate : date, live),
-            live: live !== null
+            live: live !== null,
+            ...(sheet ? { sheet } : {}),
+            ...(!previous ? { previousUnavailable:true } : {}),
+            ...(prior?.day?.confirmed && prior.day.data.counts ? { previousCounts:prior.day.data.counts } : {})
         };
     }
 
@@ -80,7 +95,7 @@
             return [{
                 id: row.id,
                 name: row.name || names.get(row.id) || '',
-                profile: recorded?.profile ?? ((recorded?.dayCare ?? row.dayCare) ? 'dayCare' : profiles?.[row.id]) ?? ''
+                profile: (recorded?.dayCare ?? row.dayCare) ? 'dayCare' : recorded?.profile ?? profiles?.[row.id] ?? ''
             }];
         });
     }
@@ -337,7 +352,7 @@
             if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || core.offset(date, 0) !== date || !movement.validPost(post)) {
                 throw new Error('Выберите дату и пост.');
             }
-            return movementWard(origin, options, tab.id, date, post, zone);
+            return movementWard(origin, options, tab.id, date, post, zone, message.previousRevision);
         }
         if (fromMovement && message.op === 'movement-read') {
             if (!(await sendNative(origin, options, { op: 'probe' })).patientMovementPosts) {

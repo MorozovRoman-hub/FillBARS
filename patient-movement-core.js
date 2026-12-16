@@ -159,6 +159,49 @@
         ]));
     }
 
+    // Numeric corrections never create patient identities or fictitious movement events.
+    const countProfiles = { ...profiles, unknown: 'Без профиля' };
+    const cells = Object.keys(countProfiles).flatMap(profile => Object.keys(columns).map(key => profile + '.' + key));
+
+    function validateCounts(values, complete = false) {
+        if (!values || typeof values !== 'object' || Array.isArray(values) ||
+            (complete && Object.keys(values).length !== cells.length) ||
+            Object.entries(values).some(([key, n]) => !cells.includes(key) || !validOperationCount(n))) {
+            throw new Error('В таблице допустимы только целые неотрицательные числа.');
+        }
+        return { ...values };
+    }
+
+    function countTable(bundle, snapshots = {}, edits = bundle.day?.data.corrections || {}) {
+        const { result } = report(bundle);
+        const fixed = bundle.day?.confirmed;
+        const entries = { ...result.entries };
+        const sheet = snapshots.sheet ?? (snapshots.live === false ? snapshots.current : null);
+        const previous = !fixed && !bundle.previous && !entries.opening.length && snapshots.previous;
+        if (previous) entries.opening = previous;
+        if (!fixed && sheet) entries.closing = sheet;
+        const automatic = Object.fromEntries(cells.map(cell => [cell, 0]));
+        for (const [key, rows] of Object.entries(entries)) {
+            for (const row of rows) {
+                const profile = has(profiles, row.profile) ? row.profile : 'unknown';
+                automatic[profile + '.' + key]++;
+            }
+        }
+        if (!fixed && snapshots.previousCounts && bundle.previous) {
+            const prior = validateCounts(snapshots.previousCounts, true);
+            for (const profile of Object.keys(countProfiles)) {
+                automatic[profile + '.opening'] = prior[profile + '.closing'];
+            }
+        }
+        const counts = fixed && bundle.day.data.counts ? validateCounts(bundle.day.data.counts, true)
+            : { ...automatic, ...edits };
+        const totals = {};
+        for (const key of Object.keys(columns)) {
+            totals[key] = Object.keys(countProfiles).reduce((sum, p) => sum + counts[p + '.' + key], 0);
+        }
+        return { automatic, counts, totals, entries, fromSheet: Boolean(!fixed && sheet), fromPrevious: Boolean(previous) };
+    }
+
     function report(bundle) {
         const { day, previous, bootstrapDate } = bundle;
         const data = day?.data || { opening: [], events: [] };
@@ -223,10 +266,16 @@
             case 'void': {
                 const index = command.index;
                 if (!Number.isInteger(index) || !old.events[index] || old.events[index].voidReason) throw new Error('Событие уже отменено или отсутствует.');
-                const reason = correctionReason(command.reason);
+                // Older versions also use a nonempty voidReason as the cancellation flag.
+                const reason = correctionReason(command.reason == null || (typeof command.reason === 'string' && !command.reason.trim())
+                    ? 'Причина не указана.' : command.reason);
                 data.events = old.events.map((event, position) => position === index ? { ...event, voidReason: reason } : event);
                 break;
             }
+            case 'numbers':
+                if (!zone) throw new Error('Сначала задайте часовой пояс отделения.');
+                data.corrections = validateCounts(command.corrections);
+                break;
             case 'confirm': {
                 if (!zone || (!initial && !bundle.previous)) throw new Error('Подтвердите предыдущие сутки.');
                 if (now < period(bundle.date, zone).end) throw new Error('Отчётные сутки ещё не закончились.');
@@ -235,6 +284,12 @@
                 const signature = typeof command.signature === 'string' ? command.signature.trim() : '';
                 if (!signature || signature.length > 100) throw new Error('Укажите фамилию сестры поста.');
                 if (!validOperationCount(command.plannedOperations)) throw new Error('Введите целое число пациентов, готовящихся к операции, или 0.');
+                if (command.corrections) data.corrections = validateCounts(command.corrections);
+                data.counts = command.counts ? validateCounts(command.counts, true) : countTable(bundle, {}, data.corrections).counts;
+                if (Object.entries(data.corrections || {}).some(([key, n]) => data.counts[key] !== n)) {
+                    throw new Error('Сверьте ручные исправления в таблице.');
+                }
+                if (data.counts['unknown.closing']) throw new Error('Распределите пациентов без профиля и обнулите их остаток.');
                 data.signature = signature;
                 data.plannedOperations = command.plannedOperations;
                 data.closing = result.entries.closing.map(placement);
@@ -244,6 +299,7 @@
                 if (!confirmed) throw new Error('Отчёт уже открыт для исправления.');
                 data.reason = correctionReason(command.reason);
                 delete data.closing;
+                delete data.counts;
                 break;
             default:
                 throw new Error('Неизвестное действие журнала.');
@@ -251,7 +307,7 @@
         return {
             data, confirmed: command.type === 'confirm',
             bootstrap: Boolean(bundle.day?.bootstrap || command.type === 'start'
-                || (initial && ['zone', 'opening-add', 'event', 'confirm'].includes(command.type)))
+                || (initial && ['zone', 'opening-add', 'event', 'numbers', 'confirm'].includes(command.type)))
         };
     }
 
@@ -263,7 +319,7 @@
 
     const api = { profiles, types, columns, validPost, validOperationCount, incoming, betweenPosts, period, eventTime, displayTime,
         reportDateForLocal, shiftDates,
-        placement, record, calculate, summary, report, wardComparison, update };
+        placement, record, calculate, summary, countProfiles, countTable, report, wardComparison, update };
     if (typeof module !== 'undefined') module.exports = api;
     else globalThis.FillBARSPatientMovement = api;
 })();

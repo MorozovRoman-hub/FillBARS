@@ -98,6 +98,43 @@ test('подтверждение, история отмены, наследов�
     assert.equal(first.day.data.closing, undefined);
 });
 
+test('отмена без причины сохраняется, исключает событие из итогов и не меняет правила других исправлений', async t => {
+    const bundle = { date, zone, post:1 };
+    apply(bundle, { type:'opening-add', patient:patient(1) });
+    apply(bundle, { type:'event', event:event(1, 'discharge', '10:00') });
+    for (const reason of [undefined, '   ']) {
+        const copy = structuredClone(bundle);
+        apply(copy, { type:'void', index:0, reason });
+        assert.equal(core.countTable(copy).totals.discharge, 0);
+    }
+    const source = file => fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+    const {window} = new JSDOM(source('patient-movement.html'), {
+        url:'https://extension.invalid/patient-movement.html?post=1&tab=7&date=' + date, runScripts:'outside-only'
+    });
+    t.after(() => window.close());
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+    window.chrome = {runtime:{async sendMessage(message) {
+        if (message.op === 'movement-ward') return {ok:true, result:{}};
+        if (message.op === 'movement-write') apply(bundle, message.command);
+        return {ok:true, result:structuredClone(bundle)};
+    }}};
+    for (const file of ['temperature-core.js','patient-movement-core.js','patient-movement-form.js','patient-movement.js']) {
+        window.eval(source(file));
+    }
+    const find = selector => window.document.querySelector(selector);
+    await new Promise(resolve => setImmediate(resolve));
+    find('#events-list button').click();
+    assert.equal(find('#reason').required, false);
+    find('#reason-form').requestSubmit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(find('#events-list').textContent, /Отменено. Причина не указана/);
+    assert.equal(core.countTable(bundle).totals.closing, 1);
+    assert.throws(() => apply(bundle, {type:'void', index:0}), /уже отменено/);
+    find('#initial-list button').click();
+    assert.equal(find('#reason').required, true);
+});
+
 test('после пропуска отчёта пост начинает с ручного состава и переносит новый остаток', () => {
     const gap = { date: '2026-12-03', post: 1, bootstrapDate: date, zone, canStart: true, previousExists: false };
     const confirm = { type: 'confirm', checked: true, signature, plannedOperations: 0 };
@@ -206,16 +243,27 @@ test('днём журнал сохраняет события текущей с�
     assert.match($('events-title').textContent, /1$/);
     assert.equal($('google-form').hidden, true);
 
+    $('name').value = 'Пробный ввод';
+    $('name').dispatchEvent(new window.Event('input', { bubbles:true }));
     time = Date.parse('2026-12-01T22:05Z');
     active.previous = { revision: 'previous', data: { zone, closing: [patient(1)] } };
     $('current-shift').click();
     await tick();
     assert.equal($('date').value, '2026-12-03');
+    assert.equal($('name').value, '');
+    const close = new window.Event('beforeunload', { cancelable:true });
+    window.dispatchEvent(close);
+    assert.ok(close.defaultPrevented);
     $('finished-shift').click();
     await tick();
     assert.equal($('date').value, shiftDate);
     assert.match($('events-title').textContent, /1$/);
     assert.equal($('confirm-report').disabled, false);
+    assert.equal($('name').value, 'Пробный ввод');
+    assert.equal(writes.length, 1);
+    window.confirm = () => true;
+    $('clear-entry').click();
+    assert.equal($('name').value, '');
     $('operations-count').value = '0';
     $('signature').value = signature;
     $('checked').checked = true;
@@ -405,4 +453,99 @@ test('пациент ДН автоматически учитывается в �
     } finally {
         window.close();
     }
+});
+
+test('цифры из ведомости сохраняются с ручной правкой и переходят в Google Форму и следующую смену', async t => {
+    const source = name => fs.readFileSync(path.resolve(__dirname, '..', name), 'utf8');
+    const {window} = new JSDOM(source('patient-movement.html'), {
+        url: 'https://extension.invalid/patient-movement.html?tab=7&post=1&date=' + date, runScripts: 'outside-only'
+    });
+    t.after(() => window.close());
+    window.Date.now = () => now;
+    const bundle = { date, zone, post:1 };
+    const sheet = [patient(1), patient(2, 1, 'urology'), patient(3, 1, 'dayCare')];
+    const snapshots = { sheet, previous:[patient(1)], current:[patient(8)], live:true };
+    const writes = [];
+    window.chrome = {runtime:{async sendMessage(message) {
+        if (message.op === 'movement-ward') return {ok:true, result:structuredClone(snapshots)};
+        if (message.op === 'movement-write') {
+            writes.push(message.command);
+            apply(bundle, message.command);
+        }
+        return {ok:true, result:structuredClone(bundle)};
+    }}};
+    for (const file of ['temperature-core.js','patient-movement-core.js','patient-movement-form.js','patient-movement.js']) {
+        window.eval(source(file));
+    }
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const $ = id => window.document.getElementById(id);
+    const field = key => $('summary').querySelector('[data-cell="' + key + '"]');
+    const total = key => Number($('summary').querySelector('[data-total="' + key + '"]').textContent);
+    function edit(key, value) {
+        field(key).value = String(value);
+        field(key).dispatchEvent(new window.Event('input', {bubbles:true}));
+    }
+    await tick();
+    assert.equal(total('opening'), 1);
+    assert.equal(total('closing'), 3);
+    assert.equal(field('dayCare.closing').value, '1');
+    assert.equal(field('urology.closing').value, '1');
+    assert.equal(total('admit'), 0);
+    assert.equal(writes.length, 0);
+    for (const invalid of [-1, 1.5, '']) {
+        edit('urology.closing', invalid);
+        assert.equal($('save-counts').disabled, true);
+    }
+    edit('urology.closing', 0);
+    edit('dayCare.admit', 1);
+    assert.equal(total('closing'), 2);
+    assert.equal($('counts-check').textContent, '');
+    $('save-counts').click();
+    await tick();
+    assert.equal(writes[0].type, 'numbers');
+    assert.equal(bundle.day.data.corrections['urology.closing'], 0);
+    assert.equal(bundle.day.data.events.length, 0);
+    sheet.push(patient(4));
+    $('open-day').requestSubmit();
+    await tick();
+    assert.equal(field('urology.closing').value, '0');
+    assert.equal(field('surgeryAdult.closing').value, '2');
+    assert.equal(total('closing'), 3);
+    edit('surgeryAdult.admit', 1);
+    $('operations-count').value = '0';
+    $('signature').value = signature;
+    $('checked').checked = true;
+    $('confirm-form').requestSubmit();
+    await tick();
+    assert.equal(bundle.day.confirmed, true);
+    assert.equal(field('urology.closing'), null);
+    assert.equal(total('closing'), 3);
+    const args = new URL(google.link(bundle)).searchParams;
+    assert.equal(args.get('entry.2062772892'), '3');
+    assert.equal(args.get('entry.676252912'), '0');
+    assert.equal(args.get('entry.596344940'), '2');
+    assert.equal(args.get('entry.2067993382'), '1');
+    assert.equal(args.get('entry.1225608451'), '1');
+    assert.equal(core.countTable(bundle, {sheet:[]}).totals.closing, 3);
+    const tomorrow = {date:'2026-12-02', post:1, zone, previous:bundle.day};
+    assert.equal(core.countTable(tomorrow, {previousCounts:bundle.day.data.counts}).totals.opening, 3);
+    apply(bundle, {type:'reopen', reason:'Сверка с листом'});
+    assert.equal(bundle.day.data.counts, undefined);
+    assert.equal(core.countTable(bundle, snapshots).counts['urology.closing'], 0);
+    apply(bundle, {type:'numbers', corrections:{}});
+    assert.equal(core.countTable(bundle, snapshots).totals.closing, 4);
+});
+
+test('без профиля, неверный ввод и защита подписанного отчёта', () => {
+    const bundle = {date, post:1, zone};
+    const view = core.countTable(bundle, {sheet:[{id:'100', profile:''}]});
+    assert.equal(view.counts['unknown.closing'], 1);
+    assert.equal(view.totals.closing, 1);
+    const confirm = {type:'confirm', checked:true, plannedOperations:0, signature};
+    assert.throws(() => apply(bundle, {...confirm, counts:view.counts}), /без профиля/);
+    for (const corrections of [{'urology.admit':-1},{'urology.admit':2.2},{'wrong.admit':0},{'urology.closing':'3'}]) {
+        assert.throws(() => apply(bundle, {type:'numbers', corrections}), /целые/);
+    }
+    apply(bundle, confirm);
+    assert.throws(() => apply(bundle, {type:'numbers', corrections:{}}), /для исправления/);
 });

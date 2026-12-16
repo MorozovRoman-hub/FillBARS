@@ -3,6 +3,9 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const root=path.resolve(__dirname,'..');
 const manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));
 assert.equal(manifest.version,require('../package.json').version);
+const lock = require('../package-lock.json');
+assert.equal(lock.version, manifest.version);
+assert.equal(lock.packages[''].version, manifest.version);
 for(const file of ['popup.js','bars-adapter.js','fill-runner.js','patient-details-adapter.js']){
     const script=fs.readFileSync(path.join(root,file),'utf8');
     const match=script.match(/const\s+(?:EXTENSION_VERSION|VERSION)\s*=\s*['"]([^'"]+)['"]/);
@@ -19,7 +22,7 @@ for(const asset of [...Object.values(manifest.icons || {}), ...Object.values(man
     assert(!asset.startsWith('./') && !asset.includes('\\'), 'Icon path must match ZIP entry exactly: '+asset);
     assert(fs.existsSync(path.join(root,asset)), 'Missing manifest icon: '+asset);
 }
-for(const file of ['diary-core.js','diary-background.js','diary-bars-adapter.js','diary-hidden-adapter.js','diary-launch.js','diary-window.js','diaries.js','background.js','browser-compat.js','cec-reminders.js','patient-metrics.js','patient-metrics-bridge.js']){
+for(const file of ['popup.js','popup-diagnostics.js','document-transfer.js','diary-core.js','diary-background.js','diary-bars-adapter.js','diary-hidden-adapter.js','diary-launch.js','diary-window.js','diaries.js','background.js','browser-compat.js','cec-reminders.js','patient-metrics.js','patient-metrics-bridge.js']){
     new vm.Script(fs.readFileSync(path.join(root,file),'utf8'),{filename:file});
 }
 for(const html of ['popup.html','diaries.html','temperature.html','patient-movement.html','clinical-tools.html']){

@@ -98,6 +98,7 @@ test('журнал текущей смены получает профили и 
     const previousDate = '2026-12-13';
     const zone = 'Asia/Vladivostok';
     const folder = String.raw`\\ELF\BarsTemper`;
+    let savedSheet = null;
     const previousKey = 'temperature-ward:' + origin + ':1:' + previousDate;
     const store = {
         ['temperature-settings:' + origin]: { path: folder },
@@ -110,7 +111,8 @@ test('журнал текущей смены получает профили и 
             onMessage: { addListener: listener => { handle = listener; } },
             async sendNativeMessage(_host, request) {
                 read.push(request);
-                if (request.date === date) return { ok: true, sheet: null, placements: [] };
+                if (request.op === 'movement-post-read') return { ok:true, day:{confirmed:true, revision:'yesterday', data:{counts:priorCounts}} };
+                if (request.date === date) return { ok: true, sheet: savedSheet, placements: [] };
                 return { ok: true,
                     sheet: { rows: [
                         { id: '1', room: '1', profile: 'surgeryAdult' },
@@ -152,6 +154,23 @@ test('журнал текущей смены получает профили и 
         ],
         live: true
     });
+    savedSheet = {revision:'today', rows:[
+        {id:'11', room:'1', profile:'entAdult'},
+        {id:'12', room:'1', dayCare:true, profile:'urology'},
+        {id:'13', room:'10', profile:'urology'}
+    ]};
+    const priorCounts = movement.countTable({date:previousDate,post:1,zone}).counts;
+    priorCounts['surgeryAdult.closing'] = 7;
+    const saved = await new Promise(resolve => handle(
+        { type:'fillbars-temperature', op:'movement-ward', tabId:7, post:1, date, zone, previousRevision:'yesterday' },
+        { id:'fixture', url:'chrome-extension://fixture/patient-movement.html' }, resolve));
+    assert.equal(saved.ok, true, saved.error);
+    const table = movement.countTable({date, post:1, zone, previous:{data:{zone,closing:[]}}}, saved.result);
+    assert.equal(table.totals.opening, 7);
+    assert.equal(table.totals.closing, 2);
+    assert.equal(table.counts['entAdult.closing'], 1);
+    assert.equal(table.counts['dayCare.closing'], 1);
+    assert.equal(table.counts['urology.closing'], 0);
 });
 
 test('граничные палаты и даты смены с переходом через месяц', () => {
@@ -1033,6 +1052,12 @@ test('локальная копия сохраняется при сетевом
     assert.equal(published.rows[1].profile, 'entChild');
     assert.equal(Object.values(store)[0].pending, false);
 
+    let movementUrl;
+    reopened.defaultView.chrome.runtime.getURL = name => 'chrome-extension://fixture/' + name;
+    reopened.defaultView.open = url => { movementUrl = new URL(url); };
+    node('open-movement').click();
+    assert.equal(movementUrl.searchParams.get('date'), node('date').value);
+    assert.equal(movementUrl.searchParams.get('post'), node('post').value);
     node('fill-defaults').click();
     assert.match(node('status').textContent, /36,6 °C: 1/);
     const [existing, filled] = node('patients').tBodies[0].rows[0].querySelectorAll('input.measurement');
