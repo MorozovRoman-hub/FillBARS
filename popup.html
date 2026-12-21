@@ -529,7 +529,7 @@
 </head>
 <body>
     <header class="app-header">
-        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">6.2.26</small></h3>
+        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">6.2.42</small></h3>
         <div class="header-actions">
             <button id="cecCheck" class="header-settings header-cec" type="button" title="Проверить сроки КЭК в списке пациентов">КЭК</button>
             <button id="openClinicalTools" class="header-settings header-clinical" type="button" title="Шкалы, формулы и классификации" aria-label="Шкалы, формулы и классификации">f</button>
@@ -636,6 +636,14 @@
             <details class="lab-trends"><summary>Динамика анализов</summary><div id="labTrends" aria-live="polite"><p class="trend-note">Обновите данные из БАРС, чтобы увидеть динамику.</p></div></details>
         </div>
         <details id="clinicalPanel" class="clinical-panel"></details>
+        <details id="dischargePanel" class="clinical-panel">
+            <summary>Выписной эпикриз</summary>
+            <p>Откройте в БАРС новый приём «Выписной эпикриз». Проверьте записи перед переносом в пустые поля. Сохранение остаётся за врачом.</p>
+            <button type="button" class="secondary" id="prepareDischarge">Подготовить черновик</button>
+            <p id="dischargeStatus" role="status"></p>
+            <div id="dischargePreview" style="max-height:270px;overflow:auto;overflow-wrap:anywhere"></div>
+            <button type="button" id="applyDischarge" hidden>Перенести выбранное в БАРС</button>
+        </details>
         <button id="openDiaries" type="button" style="display:flex;align-items:center;justify-content:center;gap:8px;background:#267c51"><svg width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="diary-icons.svg#diary"></use></svg>Дневники</button>
         <button id="closePopup" class="close-btn" type="button">✖ Закрыть</button>
     </div>
@@ -643,7 +651,7 @@
     <div id="status" class="status"></div>
     <div class="footer">Все данные обрабатываются локально внутри расширения</div>
     <div class="author">🧠 Идея и разработка: <strong>MorozovRV</strong> и <strong>Bitucckyi VA</strong></div>
-    <div class="version">Версия 6.2.26 | Для медицинских информационных систем</div>
+    <div class="version">Версия 6.2.42 | Для медицинских информационных систем</div>
 
     <div id="settingsPanel" class="panel hidden">
         <div class="panel-header">
@@ -674,6 +682,11 @@
                 <span>Показывать анализы в сигнальной информации истории болезни</span>
             </label>
             <p id="historyMetricsStatus" class="hint" role="status">Откройте список пациентов или историю болезни в БАРС.</p>
+            <label class="research-row">
+                <input id="semdEnabled" type="checkbox" disabled>
+                <span>СЭМД в дневнике врача — «Подписать» и открытие за день по вкладкам</span>
+            </label>
+            <p id="semdStatus" class="hint" role="status">Откройте дневник врача в БАРС.</p>
             <label class="research-row">
                 <input id="labRepeatEnabled" type="checkbox" disabled>
                 <span>Напоминать о контрольных анализах крови (клинический и биохимический)</span>
@@ -899,5 +912,7 @@
     <script src="popup-diagnostics.js"></script>
     <script src="popup.js"></script>
     <script src="diary-launch.js"></script>
+    <script src="discharge.js"></script>
+    <script src="discharge-popup.js"></script>
 </body>
 </html>

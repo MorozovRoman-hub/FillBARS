@@ -5,6 +5,7 @@ const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 
 const fixtureNames = [
+    'semd-fixture.html',
     'dform-runtime-fixture.html',
     'research-order-fixture.html',
     'schedule-fixture.html',

@@ -428,6 +428,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         appendClinicalNote(sender, message).then(sendResponse, () => sendResponse({ ok: false }));
         return true;
     }
+    if (message?.type === 'fillbars-semd-preference') {
+        if (sender.id !== chrome.runtime.id || !sender.tab?.id || !sender.documentId || !/^https?:\/\//.test(sender.url || '')) return false;
+        saveSemdPreference(sender).then(() => sendResponse(true), () => sendResponse(false));
+        return true;
+    }
+    if (message?.type === 'fillbars-semd-tabs') {
+        if (sender.id !== chrome.runtime.id || !sender.tab?.id || !/^https?:\/\//.test(sender.url || '')) return false;
+        openSemdTabs(sender, message.base).then(sendResponse, () => sendResponse({ total: 0 }));
+        return true;
+    }
     if (message?.type === 'fillbars-patient-metrics') {
         if (sender.id !== chrome.runtime.id || !sender.tab?.id || !/^https?:\/\//.test(sender.url || '')) return false;
         updatePatientMetrics(sender).then(
@@ -553,6 +563,71 @@ async function appendClinicalNote(sender, { historyKey, text }) {
     return { ok: ok === true, inserted, alreadyPresent, message };
 }
 
+const semdBatches = new Set();
+const semdSessionKey = tabId => 'fillbars-semd-cert-' + tabId;
+chrome.tabs.onRemoved?.addListener(tabId => { void chrome.storage.session.remove(semdSessionKey(tabId)); });
+
+async function saveSemdPreference(sender) {
+    const url = new URL(sender.url);
+    const key = semdSessionKey(sender.tab.id);
+    const [result] = await executeScript({ target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
+        world: 'MAIN', func: () => window.FillBARSSemd?.preference() });
+    const saved = result?.result;
+    if (!saved) return chrome.storage.session.remove(key);
+    if (!/^(?:[A-F0-9]{40}|[A-F0-9]{64})$/.test(saved.cert) || typeof saved.type !== 'string' || saved.type.length > 100) return;
+    await chrome.storage.session.set({ [key]: { origin: url.origin, path: url.pathname, cert: saved.cert, type: saved.type } });
+}
+async function openSemdTabs(sender, base) {
+    const source = sender.tab.id;
+    const url = new URL(sender.url), entry = new URL('./', base);
+    const key = 'fillbars-semd:' + url.protocol + '//' + url.hostname + '/*';
+    if (entry.origin !== url.origin || entry.username || entry.password || semdBatches.has(source)) return;
+    semdBatches.add(source);
+    try {
+        if ((await chrome.storage.local.get(key))[key] !== true) return;
+        const target = sender.documentId ? { tabId: source, documentIds: [sender.documentId] }
+            : { tabId: source, frameIds: [sender.frameId] };
+        const [selection] = await executeScript({ target, world: 'MAIN', func: () => window.FillBARSSemd?.takeBatch() });
+        const tasks = selection?.result;
+        if (!Array.isArray(tasks) || !tasks.length || new Set(tasks.map(t => t.visit)).size !== tasks.length ||
+            tasks.some(t => ![t.key, t.visit, t.patient].every(v => /^[1-9]\d*$/.test(v)) || !t.day)) return;
+        const failed = [];
+        const jobs = [];
+        for (const [index, task] of tasks.entries()) {
+            try {
+                // Only the BARS entry point goes in browser history. No patient data in URLs.
+                const tab = await chrome.tabs.create({ url: entry.href, active: false, windowId: sender.tab.windowId,
+                    openerTabId: source, index: sender.tab.index + index + 1 });
+                jobs.push(prepareSemdTab(tab.id, entry, task, key).catch(() => false).then(ok => {
+                    if (!ok) failed.push(index + 1);
+                }));
+            } catch { failed.push(index + 1); }
+        }
+        await Promise.all(jobs);
+        return { total: tasks.length, ready: tasks.length - failed.length, failed: failed.sort((a,b) => a-b) };
+    } finally { semdBatches.delete(source); }
+}
+
+async function prepareSemdTab(tabId, entry, task, key) {
+    const end = Date.now() + 30000;
+    while (Date.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        const tab = await chrome.tabs.get(tabId);
+        if (tab.status !== 'complete' || !tab.url || tab.url === 'about:blank') continue;
+        const url = new URL(tab.url);
+        if (url.origin !== entry.origin || ![entry.pathname, entry.pathname + 'index.php'].includes(url.pathname)) return false;
+        if ((await chrome.storage.local.get(key))[key] !== true) return false;
+        const target = { tabId, frameIds: [0] };
+        const [loaded] = await executeScript({ target, world: 'MAIN', files: ['semd-diary.js'] });
+        if (!loaded?.documentId) return false;
+        const [result] = await executeScript({ target: { tabId, documentIds: [loaded.documentId] }, world: 'MAIN',
+            args: [entry.origin, task], func: (origin, visit) =>
+                location.origin === origin && window.FillBARSSemd?.prepareTab(visit) });
+        return result?.result === true;
+    }
+    return false;
+}
+
 async function updatePatientMetrics(sender) {
     const target = { tabId: sender.tab.id, frameIds: [sender.frameId] };
     const url = new URL(sender.url);
@@ -560,6 +635,20 @@ async function updatePatientMetrics(sender) {
     const historyKey = `fillbars-history-metrics:${url.protocol}//${url.hostname}/*`;
     const repeatKey = `fillbars-lab-repeat:${url.protocol}//${url.hostname}/*`;
     const daysKey = `fillbars-lab-repeat-days:${url.protocol}//${url.hostname}/*`;
+    const semdKey = key.replace('patient-metrics', 'semd');
+    const semdEnabled = (await chrome.storage.local.get(semdKey))[semdKey] === true;
+    const sessionKey = semdSessionKey(sender.tab.id);
+    if (semdEnabled) {
+        const [loaded] = await executeScript({ target, world: 'MAIN', files: ['semd-diary.js'] });
+        const saved = (await chrome.storage.session.get(sessionKey))[sessionKey];
+        if (loaded?.documentId && saved?.origin === url.origin && saved.path === url.pathname) {
+            await executeScript({ target: { tabId: sender.tab.id, documentIds: [loaded.documentId] }, world: 'MAIN',
+                args: [saved], func: pref => window.FillBARSSemd?.restore(pref) });
+        }
+    } else {
+        await chrome.storage.session.remove(sessionKey);
+        await executeScript({ target, world: 'MAIN', func: () => { globalThis.FillBARSSemd?.stop(); } });
+    }
     const keys = [key, historyKey, repeatKey, daysKey];
     const run = async () => {
         const settings = await chrome.storage.local.get(keys);
@@ -602,7 +691,7 @@ chrome.runtime.onStartup.addListener(() => {
         .then(() => recoverStaleDiagnosticRuns());
 });
 
-chrome.runtime.onInstalled.addListener(() => { void restoreBarsListScripts().catch(() => {}); });
+chrome.runtime.onInstalled.addListener(() => { void restoreBarsListScripts(true).catch(() => {}); });
 
 const clinicalHistoryScriptId = 'fillbars-clinical-history';
 let clinicalHistoryRegistration = Promise.resolve();
@@ -640,17 +729,18 @@ chrome.permissions.onAdded?.addListener(() => syncClinicalHistory(true));
 chrome.permissions.onRemoved?.addListener(() => syncClinicalHistory());
 syncClinicalHistory();
 
-async function restoreBarsListScripts() {
+async function restoreBarsListScripts(reconnect = false) {
     const settings = await chrome.storage.local.get(null);
     const registered = new Set((await chrome.scripting.getRegisteredContentScripts()).map(script => script.id));
     for (const [key, enabled] of Object.entries(settings)) {
-        const entry = /^fillbars-(patient-metrics|history-metrics|lab-repeat|cec-auto|epicrisis-enabled):(https?:\/\/[\w.\-]+\/\*)$/.exec(key);
+        const entry = /^fillbars-(patient-metrics|semd|history-metrics|lab-repeat|cec-auto|epicrisis-enabled):(https?:\/\/[\w.\-]+\/\*)$/.exec(key);
         if (!entry || enabled !== true) continue;
         const [, feature, match] = entry;
         const cec = feature === 'cec-auto' || feature === 'epicrisis-enabled';
         const id = `${cec ? 'cec' : 'patient-metrics'}-${Array.from(new TextEncoder().encode(match), byte => byte.toString(16).padStart(2, '0')).join('')}`;
-        if (registered.has(id) || !await chrome.permissions.contains({ origins: [match] })) continue;
-        await chrome.scripting.registerContentScripts([{
+        if (registered.has(id) && !(reconnect && feature === 'semd')) continue;
+        if (!await chrome.permissions.contains({ origins: [match] })) continue;
+        if (!registered.has(id)) await chrome.scripting.registerContentScripts([{
             id, matches: [match], allFrames: true, persistAcrossSessions: true,
             ...(cec ? { js: ['cec-reminders.js'], css: ['cec-reminders.css'] } : { js: ['patient-metrics-bridge.js'] })
         }]).catch(() => {});

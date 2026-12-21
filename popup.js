@@ -4,7 +4,7 @@
 
 const CONFIG_FILE_NAME = 'fillbars-config.json';
 const DRUG_CATALOG_FILE_NAME = 'drug-catalog-zhvnlp-2025.json';
-const EXTENSION_VERSION = '6.2.26';
+const EXTENSION_VERSION = '6.2.42';
 let CONFIG_TEMPLATES = {};
 let CONFIG_ACTIVE_PROFILE_NAMES = [];
 let CONFIG_RESEARCH_CATALOG = {};
@@ -1528,9 +1528,10 @@ async function initTemperatureOverlayControl() {
 
 async function initPatientMetricsControls(history = false) {
     const epicrisis = history === 'epicrisis';
+    const semd = history === 'semd';
     const repeat = history === 'reminder';
-    const checkbox = document.getElementById(epicrisis ? 'epicrisisEnabled' : repeat ? 'labRepeatEnabled' : history ? 'historyMetricsEnabled' : 'patientMetricsEnabled');
-    const status = document.getElementById(epicrisis ? 'epicrisisStatus' : repeat ? 'labRepeatStatus' : history ? 'historyMetricsStatus' : 'patientMetricsStatus');
+    const checkbox = document.getElementById(semd ? 'semdEnabled' : epicrisis ? 'epicrisisEnabled' : repeat ? 'labRepeatEnabled' : history ? 'historyMetricsEnabled' : 'patientMetricsEnabled');
+    const status = document.getElementById(semd ? 'semdStatus' : epicrisis ? 'epicrisisStatus' : repeat ? 'labRepeatStatus' : history ? 'historyMetricsStatus' : 'patientMetricsStatus');
     const daysInput = (repeat || epicrisis) && document.getElementById(epicrisis ? 'epicrisisDays' : 'labRepeatDays');
     let enabled = false;
     try {
@@ -1538,7 +1539,7 @@ async function initPatientMetricsControls(history = false) {
         if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) return;
         const url = new URL(tab.url);
         const match = `${url.protocol}//${url.hostname}/*`;
-        const key = `fillbars-${epicrisis ? 'epicrisis-enabled' : repeat ? 'lab-repeat' : history ? 'history-metrics' : 'patient-metrics'}:${match}`;
+        const key = `fillbars-${semd ? 'semd' : epicrisis ? 'epicrisis-enabled' : repeat ? 'lab-repeat' : history ? 'history-metrics' : 'patient-metrics'}:${match}`;
         const daysKey = `fillbars-${epicrisis ? 'epicrisis-days' : 'lab-repeat-days'}:${match}`;
         const id = `${epicrisis ? 'cec' : 'patient-metrics'}-${Array.from(new TextEncoder().encode(match), byte => byte.toString(16).padStart(2, '0')).join('')}`;
         const files = epicrisis ? ['cec-reminders.js'] : ['patient-metrics-bridge.js'];
@@ -1548,13 +1549,16 @@ async function initPatientMetricsControls(history = false) {
             ? (await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length > 0
             : saved === true;
         if (!enabled || (epicrisis && saved === undefined)) {
-            const frames = await chrome.scripting.executeScript({ target, func: () => !!document.querySelector(
-                '.healing_emp [cmptype="Grid"]:is([name="gridHealingDoctor"], [name="gridDutyDoctor"], [name="gridPatsInObservation"]), '
+            const frames = await chrome.scripting.executeScript({ target, args: [semd], func: diary => !!document.querySelector(diary
+                ? '[name="SYS_DATE_LABLE"], [name="Grid"] [name="PAT_LINK"]'
+                : '.healing_emp [cmptype="Grid"]:is([name="gridHealingDoctor"], [name="gridDutyDoctor"], [name="gridPatsInObservation"]), '
                 + '.pat_in_dep_healing_emp [cmptype="Grid"][name="GRID_HH"], .hosp_history_new'
             ) });
             if (!frames.some(frame => frame.result)) return;
         }
-        const hint = epicrisis
+        const hint = semd
+            ? "Если БАРС уже указал ваш сертификат, нажмите «Запомнить для подписи из списка». До закрытия вкладки кнопка «Подписать сразу» запускает подпись без просмотра. В режиме «СЭМД за день» подтверждайте каждую подпись вручную."
+            : epicrisis
             ? 'Флажок «Э» рядом с номером ИБ появляется только в дни, кратные выбранному числу. День поступления — первый. Написанные документы не проверяются. Настройка не отключает напоминания о КЭК.'
             : repeat
             ? 'Строка «Повторить анализы!» появится в колонке «Сигнальная информация», когда срок истечёт хотя бы для одного анализа. Даты проверяются отдельно; при наведении видно, какой анализ пора повторить. Если дата результата неизвестна, напоминание по нему не рассчитывается.'
@@ -3478,6 +3482,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         void initPatientMetricsControls();
         void initPatientMetricsControls(true);
         void initPatientMetricsControls('reminder');
+        void initPatientMetricsControls('semd');
         void initPatientMetricsControls('epicrisis');
     }
     document.getElementById('settingsToggle').addEventListener('click', openSettingsPanel);

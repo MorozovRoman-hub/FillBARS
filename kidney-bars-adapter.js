@@ -81,8 +81,12 @@
             if (root.tagName !== 'DataSet' || root.getAttribute('name') !== name || root.querySelector('Error, ERROR_REQUEST')) {
                 throw new Error('БАРС вернул неизвестный ответ');
             }
+            // A pivoted visit report uses the hospital's own template codes as XML tags.
+            const visitColumns = (name === 'DS_VISIT_FIELDS' && form === 'Reports/Visit/DataSets/VISIT_FIELDS') ||
+                (name === 'fields_clob' && form === 'Reports/UniversalDataSets/visit_clob');
             return [...root.children].filter(child => child.tagName === 'row').map(row =>
-                Object.fromEntries([...row.children].filter(cell => fields.includes(cell.tagName))
+                Object.fromEntries([...row.children].filter(cell => fields.includes(cell.tagName) ||
+                    (visitColumns && fields.includes('F_VALUE') && /^[a-z][a-z0-9_]{1,99}$/i.test(cell.tagName)))
                     .map(cell => [cell.tagName, cell.textContent])));
         }
 

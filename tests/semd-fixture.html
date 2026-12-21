@@ -1,0 +1,124 @@
+<!doctype html><meta charset="utf-8">
+<body>
+<span name="SYS_DATE_LABLE">25 ноября</span>
+<table name="Grid"><tbody></tbody></table>
+<section hidden><span cmptype="TabButton">Документы</span>
+<button hidden name="EHRSignButton">Сформировать и подписать документы (СЭМД)</button>
+<span name="CERTS">Тестовый сертификат</span>
+<button id="sign" name="SIGN_DOC">Подписать</button></section>
+<button name="ButtonGoDate" onclick="diary.SYS_DATE=diary.GoDateEdit">Перейти к дате</button>
+<output id="status"></output>
+<script>
+const find = s => document.querySelector(s);
+const grid = find('table'), editor = find('section'), generate = find('[name=EHRSignButton]');
+const visits = [], warnings = [];
+let current, wrong = false, signed = false;
+let cert = 'A'.repeat(40), multiple = false, signCount = 0;
+window.ComboBox_getItemByValue = () => ({option:{_certValidToDate:Date.now()+60000}});
+window.alert = text => warnings.push(text);
+const diary = {
+    SYS_DATE: '25.11.2026',
+    getControlByName: name => find('[name="' + name + '"]'),
+    getControlProperty: () => grid.data,
+    setValue(name, value) { this[name] = value; },
+    getValue(name) { return this[name]; },
+    getVar(name) { return this[name]; }
+};
+current = diary;
+window.getPage = () => current;
+window.RowActivate = row => grid.data = row.clone.data;
+for (let i=1;i<=5;i++) {
+    const row = grid.insertRow();
+    row.setAttribute('keyvalue', i);
+    row.clone = { data: { ID:i, VISIT:i===3 ? null : i+10, PATIENT_ID:i+20, PATIENT_FIO:'Тестовый пациент' } };
+    row.insertCell().innerHTML = '<a name="PAT_LINK">Тестовый пациент</a>';
+    row.insertCell().innerHTML = '<a name="HL">Редактирование</a>';
+    const status = row.insertCell();
+    if (i === 1) status.innerHTML = '<span data-fillbars-epicrisis style="background:blue">Э</span>';
+    if (i === 2) status.innerHTML = '<span style="background:red">Э</span>';
+    if (i === 4) status.innerHTML = '<span style="background:#1574cb"><b>Э</b></span>';
+    if (i === 5) status.innerHTML = '<img alt="Э" title="Протокол подписан ЭП">';
+    row.querySelector('[name=HL]').onclick = () => {
+        editor.hidden = false;
+        generate.hidden = true;
+        current = {...diary, VISIT:i+10, PATIENT_ID:i+20, EHR_UNIT:'VISITS', EHR_UNIT_ID:wrong ? 99 : i+10};
+    };
+}
+editor.querySelector('span').onclick = () => generate.hidden = false;
+generate.onclick = () => {
+    visits.push(current.VISIT);
+    current = {...current, form:{name:'EHR/sign'}, EHR:'test', EHR_DOC_TYPE:'test-type',
+        CERTS:cert, EHR_IDS:multiple ? 'first;second' : ''};
+};
+find('#sign').onclick = () => { signed = true; signCount++; };
+</script>
+<script src="../semd-diary.js"></script>
+<script>
+if (location.hash === '#child') {
+    diary.SYS_DATE = '01.12.2026';
+    window.verifyTab = async task => await FillBARSSemd.prepareTab(task) &&
+        visits.join() === task.visit && !signed && diary.SYS_DATE === task.day;
+} else (async () => {
+    const check = (v, msg) => { if (!v) throw Error(msg); };
+    const delay = () => new Promise(resolve => setTimeout(resolve, 1000));
+    const back = async () => { editor.hidden = true; current = diary; await delay(); };
+    const click = text => [...document.querySelectorAll('[data-fb-semd]')].find(b => b.textContent.startsWith(text)).click();
+    check(grid.querySelectorAll('button').length === 2, 'missing visit filter');
+    check(!grid.rows[3].querySelector('button') && !grid.rows[4].querySelector('button'), 'signed protocols');
+    click('СЭМД за день');
+    const boxes = document.querySelectorAll('dialog input');
+    check(boxes.length === 2 && find('dialog button').disabled, 'review required');
+    boxes.forEach(b => b.click());
+    click('Открыть первый');
+    await delay();
+    check(visits.join() === '11', 'first visit');
+    await back();
+    click('Следующий');
+    await delay();
+    check(visits.join() === '11,12', 'second visit');
+    await back();
+    click('СЭМД за день');
+    document.querySelectorAll('dialog input').forEach(b => b.click());
+    click('Открыть первый');
+    await delay();
+    const badge = grid.rows[1].querySelector('span');
+    badge.style.background = 'blue';
+    await back();
+    check(!grid.rows[1].querySelector('button') && !document.body.innerText.includes('Следующий ·'), 'signed while queued');
+    badge.style.background = 'red';
+    await delay();
+    check(grid.rows[1].querySelector('button') && visits.pop() === 11, 'restored unsigned visit');
+    click('СЭМД за день');
+    document.querySelectorAll('dialog input').forEach(b => b.click());
+    const batch = FillBARSSemd.takeBatch();
+    check(batch.length === 2 && !FillBARSSemd.takeBatch().length, 'single batch');
+    check(batch.map(t => t.visit).join() === '11,12' && !JSON.stringify(batch).includes('Тестовый'), 'independent tasks');
+    find('dialog').close();
+    const results = await Promise.all(batch.map(task => new Promise(resolve => {
+        const frame = document.createElement('iframe');
+        frame.onload = async () => { resolve(await frame.contentWindow.verifyTab(task)); frame.remove(); };
+        frame.src = 'semd-fixture.html#child';
+        document.body.append(frame);
+    })));
+    check(results.every(Boolean) && current === diary, 'separate BARS documents');
+    wrong = true;
+    grid.querySelector('button').click();
+    await delay();
+    check(warnings.length === 1, 'wrong visit');
+    await back();
+    wrong = false;
+    generate.setAttribute('enabled', 'false');
+    grid.querySelector('button').click();
+    await delay();
+    check(visits.length === 2, 'disabled control');
+    await back();
+    check(warnings.length === 2, 'closed editor');
+    diary.SYS_DATE = '26.11.2026';
+    grid.querySelector('button').click();
+    check(warnings.length === 3 && !signed && visits.length === 2, 'changed day or signature');
+    FillBARSSemd.stop();
+    check(!find('[data-fb-semd]'), 'cleanup');
+    document.body.dataset.testStatus = 'passed';
+    find('#status').textContent = 'SEMD OK';
+})().catch(e => find('#status').textContent = e.stack);
+</script>

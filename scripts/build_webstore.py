@@ -20,7 +20,8 @@ RUNTIME_FILES += ['clinical-tools.html', 'clinical-tools.css', 'clinical-tools.j
 RUNTIME_FILES += ['clinical-respiratory.js', 'clinical-surgery.js', 'clinical-medicine.js']
 RUNTIME_FILES += ['clinical-diseases.js', 'clinical-glossary.js', 'clinical-history.js']
 RUNTIME_FILES += ['cec-reminders.js', 'cec-reminders.css']
-RUNTIME_FILES += ['patient-metrics.js', 'patient-metrics-bridge.js']
+RUNTIME_FILES += ['discharge.js', 'discharge-popup.js']
+RUNTIME_FILES += ['patient-metrics.js', 'patient-metrics-bridge.js', 'semd-diary.js']
 DEPARTMENT_FILES = (
     'temperature.html', 'temperature.css', 'temperature.js', 'temperature-core.js',
     'temperature-background.js', 'temperature-bars.js', 'temperature-bridge.js',
