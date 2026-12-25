@@ -92,6 +92,66 @@ test('настройки сохраняют прошлые папки БАРСа
     }
 });
 
+test('продолжение ведомости берёт только размещение и учитывает текущие переводы',()=>{
+    const date='2026-12-24';
+    const old={date:'2026-12-23',post:2,rows:[
+        {id:'1',caseId:'52',cardId:'91',room:'16',bed:'4',evening:38,mode:'старый',urine:1000},
+        {id:'2',room:'12',bed:'1'},{id:'3',room:'15',bed:'2'},{id:'4',room:'18',bed:'3'}
+    ]};
+    const today={date,post:3,rows:[{id:'2',room:'21',bed:'2'}]};
+    const layout=core.wardLayout(date,[old,today],[
+        {id:'3',room:'',bed:'',post:0},{id:'4',room:'5',bed:'1',post:1}
+    ]);
+    const get=id=>layout.find(row=>row.id===id);
+    assert.deepEqual(get('1'),{id:'1',caseId:'52',cardId:'91',post:2,room:'16',bed:'4',fromDate:old.date});
+    assert.equal(get('2').post,3);
+    assert.equal(get('3').post,0);
+    assert.equal(get('4').post,1);
+    assert.equal(core.matchingPlacement({id:'1',caseId:'53'},get('1')),false);
+    assert.equal(core.matchingPlacement({id:'1',cardId:'92'},get('1')),false);
+    assert.deepEqual(core.wardLayout('2026-12-25',[old]),[]);
+    assert.equal(core.wardLayout(date,[old,{date:old.date,post:3,rows:[{id:'1',room:'19'}]}]).some(r=>r.id==='1'),false);
+});
+
+test('открытие и сохранение поста на следующий день не восстанавливает выписанных и не копирует измерения',async t=>{
+    const {window:w}=new JSDOM(source('temperature.html'),{runScripts:'outside-only',url:'https://example.test/temperature.html?tab=7'});
+    t.after(()=>w.close());
+    const $=id=>w.document.getElementById(id);
+    const origin='https://bars.example', folder='test', date='2026-12-24';
+    const patients=[{id:'1',name:'Перевод',room:'4',bed:'5'},{id:'2',name:'Новый',room:'17',bed:'4'}];
+    let handle, published;
+    const chrome=w.chrome={
+        tabs:{get:async()=>({id:7,url:origin}),onRemoved:{addListener(){}}},
+        permissions:{contains:async()=>true},
+        scripting:{getRegisteredContentScripts:async()=>[],executeScript:async d=>d.args?[{result:{value:patients}}]:[]},
+        storage:{local:{get:async key=>key==='temperature-settings:'+origin?{[key]:{path:folder}}:{},set:async()=>{}}},
+        runtime:{id:'fixture',getURL:name=>'chrome-extension://fixture/'+name,
+            onMessage:{addListener:fn=>{handle=fn;}},
+            sendMessage:message=>new Promise(resolve=>handle(message,{id:'fixture',url:'chrome-extension://fixture/temperature.html'},resolve)),
+            async sendNativeMessage(host,req){
+                if (req.op==='summary' && req.next===date && req.date==='2026-12-23')
+                    return {ok:true,sheets:[{date:req.date,post:2,rows:[
+                        {id:'1',room:'16',bed:'3',morning:38,evening:37.5,mode:'старый',urine:400},
+                        {id:'3',room:'16',bed:'5',morning:38}
+                    ]}]};
+                if(req.op==='write-ward-profiles') published=req;
+                return {ok:true,schema:2,wardProfiles:true,wardMoves:true,placements:[],sheet:published};
+            }}
+    };
+    vm.runInNewContext(source('temperature-background.js'),{chrome,URL,TextEncoder,setTimeout,clearTimeout,
+        crypto:require('node:crypto').webcrypto,FillBARSTemperatureCore:core});
+    Object.defineProperty(w.navigator,'locks',{value:{request:(_,work)=>work()}});
+    for (const script of ['temperature-core.js','patient-movement-core.js','temperature.js']) w.eval(source(script));
+    await until(()=>$('load').onclick);
+    $('post').value='2'; $('date').value=date; $('load').click();
+    await until(()=>$('patients').querySelector('.ward-room'));
+    assert.deepEqual([...$('patients').querySelectorAll('.ward-room')].map(e=>e.textContent),['16','17']);
+    $('save').click();
+    await until(()=>published);
+    assert.deepEqual(Array.from(published.rows,r=>[r.id,r.bed,r.evening,r.morning,r.urine,r.mode,r.name]),
+        [['1','3',null,null,null,'',undefined],['2','4',null,null,null,'',undefined]]);
+});
+
 test('журнал текущей смены получает профили и размещение из сегодняшней ведомости', async () => {
     const origin = 'https://bars.example';
     const date = '2026-12-14';
@@ -687,12 +747,27 @@ test('список NEW и история болезни показывают т�
     await until(() => Boolean(opened));
     const token = new URL(opened.url).searchParams.get('card');
     assert.equal(session['temperature-detail:' + token].id, '100');
+    async function checkPages(root, id) {
+        const buttons = [...root.querySelectorAll('[data-fillbars-temperature-controls] button:not([data-fillbars-temperature-mark])')];
+        assert.deepEqual(buttons.map(button => button.textContent), ['График T', 'ЛР']);
+        for (const [index, button] of buttons.entries()) {
+            const previous = opened;
+            button.click();
+            await until(() => opened !== previous);
+            const params = new URL(opened.url).searchParams;
+            assert.equal(params.get('view'), index ? 'register' : null);
+            assert.equal(session['temperature-detail:' + params.get('card')].id, id);
+        }
+    }
+    await checkPages(first, '100');
+    assert.equal(second.querySelectorAll('[data-fillbars-temperature-controls] button:disabled').length, 3);
 
     first.clone = { data: { ID: '103', PATIENT: '43', DISEASECASE: '53' } };
     first.querySelector('[name="PAT_LINK"]').setAttribute('keyvalue', '43');
     first.setAttribute('repkeyvalue', '103');
     await until(() => badge(first)?.textContent === 'T —/36,8/34,9');
     assert.doesNotMatch(first.cells[1].textContent, /38,2/);
+    await checkPages(first, '103');
 
     const popup = (op, args = {}) => new Promise(resolve => handle(
         { type: 'fillbars-temperature', op, tabId: 6, ...args },
@@ -702,6 +777,7 @@ test('список NEW и история болезни показывают т�
     assert.equal(local[preferenceKey], false);
     assert.equal((await popup('overlay-settings')).result.enabled, false);
     assert.equal(badge(first), null);
+    assert.equal(first.querySelector('[data-fillbars-temperature-controls]'), null);
     assert.equal(document.querySelector('[data-fillbars-temperature-state]'), null);
     assert.equal(first.cells[1].textContent, 'Сигнал А');
     const previousCaptures = captures;
@@ -725,6 +801,7 @@ test('список NEW и история болезни показывают т�
     await until(() => opened !== previousOpen);
     const historyToken = new URL(opened.url).searchParams.get('card');
     assert.equal(session['temperature-detail:' + historyToken].id, '203');
+    await checkPages(shell, '203');
     const oldKey = badge(shell).dataset.row;
     variables.HH_ID = '204';
     variables.PERSMEDCARD = '82';
@@ -733,6 +810,19 @@ test('список NEW и история болезни показывают т�
     assert.equal(stale.ok, false);
     await until(() => badge(shell)?.textContent === '—');
     assert.match(badge(shell).title, /нет замеров/);
+    await checkPages(shell, '204');
+    const form = shell.querySelector('.hosp_history_new');
+    form.insertAdjacentHTML('beforeend', '<div class="time_div"><table class="form-table"><tbody>' +
+        '<tr><td><b name="label_hp_meas_prescs">Журнал измерений</b></td></tr>' +
+        '<tr name="hh_dietary_tr"><td>Режим и питание<span name="DIET_COUNT"></span></td></tr></tbody></table></div>');
+    const belowMenu = '.time_div > table + [data-fillbars-temperature-controls]';
+    await until(() => form.querySelector(belowMenu));
+    await checkPages(form, '204');
+    await popup('set-overlay', { enabled: false });
+    await until(() => form.querySelector(belowMenu));
+    assert.equal(badge(shell), null);
+    assert.equal(badge(first), null);
+    await checkPages(form, '204');
 });
 
 test('для шапки листа читаются только возраст и рост выбранного пациента', async t => {

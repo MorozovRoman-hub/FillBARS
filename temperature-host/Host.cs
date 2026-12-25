@@ -36,6 +36,9 @@ internal static class Host
         public Row[] rows { get; set; }
         public Row patient { get; set; }
         public MovementDay movement { get; set; }
+        public string episode { get; set; }
+        public string unit { get; set; }
+        public string protocol { get; set; }
     }
 
     public sealed class Row
@@ -163,7 +166,10 @@ internal static class Host
             case "probe":
                 Directory.EnumerateFileSystemEntries(path).Take(1).ToArray();
                 return new { ok = true, schema = 2, wardMoves = true, wardUnassign = true, patientMovementPosts = true,
-                    wardProfiles = true, wardDayCare = true };
+                    wardProfiles = true, wardDayCare = true, transfusions = true };
+            case "transfusion-list":
+            case "transfusion-add":
+                return Transfusions(path, request);
             case "read":
                 string pathForPost = SheetPath(root, request.date, request.post);
                 var dayState = ReadWardDay(root, request.date);
@@ -209,6 +215,54 @@ internal static class Host
             default:
                 throw new InvalidDataException();
         }
+    }
+
+    // One immutable file per unit. Atomic rename also arbitrates simultaneous
+    // submissions from two workstations without overwriting the first one.
+    private static object Transfusions(string path, Request request)
+    {
+        if (!Regex.IsMatch(request.episode ?? "", @"\A[0-9a-f]{64}\z") ||
+            !Regex.IsMatch(request.site ?? "", @"\A[0-9a-f]{64}\z")) throw new InvalidDataException();
+        // The episode digest already includes the BARS site. Avoid two long
+        // directory segments under UNC shares on .NET Framework.
+        string folder = Path.Combine(path, "FillBARS-Transfusions-v1", request.episode);
+        if (request.op == "transfusion-list")
+        {
+            var records = new List<object>();
+            if (Directory.Exists(folder))
+            {
+                foreach (string file in Directory.EnumerateFiles(folder, "*.json"))
+                {
+                    string unit = Path.GetFileNameWithoutExtension(file);
+                    if (!Regex.IsMatch(unit, @"\A[0-9]{14}\z")) continue;
+                    if (new FileInfo(file).Length > 65536) throw new InvalidDataException();
+                    records.Add(new { unit, protocol = File.ReadAllText(file, Utf8) });
+                }
+            }
+            return new { ok = true, records };
+        }
+        if (!Regex.IsMatch(request.unit ?? "", @"\A[0-9]{14}\z") ||
+            String.IsNullOrEmpty(request.protocol) || Utf8.GetByteCount(request.protocol) > 65536)
+            throw new InvalidDataException();
+        var data = Json.Deserialize<Dictionary<string, object>>(request.protocol);
+        if ((string)data["episode"] != request.episode || (string)data["unit"] != request.unit)
+            throw new InvalidDataException();
+        Directory.CreateDirectory(folder);
+        string target = Path.Combine(folder, request.unit + ".json");
+        string temp = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllText(temp, request.protocol, Utf8);
+            File.Move(temp, target);
+        }
+        catch (IOException)
+        {
+            if (!File.Exists(target)) throw;
+            if (File.ReadAllText(target, Utf8) != request.protocol)
+                return new { ok = false, conflict = true, error = "Номер уже зарегистрирован. Сверьте записи в журнале." };
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+        return new { ok = true };
     }
 
     private static DateTime Date(string value)

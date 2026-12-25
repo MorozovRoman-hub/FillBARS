@@ -4,10 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Протокол трансфузии</title>
-    <link rel="stylesheet" href="transfusion.css?v=6.2.42">
+    <link rel="stylesheet" href="transfusion.css?v=6.2.68">
+    <link rel="stylesheet" href="transfusion-register.css?v=6.2.68">
 </head>
 <body>
     <div class="protocol-actions" aria-label="Действия с протоколом">
+        <button id="readLabels" type="button">Распознать этикетки</button>
+        <select hidden id="labelDrafts" aria-label="Протокол для печати и выгрузки"></select>
+        <button id="openRegister" type="button" disabled>Лист регистрации</button>
+        <input hidden id="labelFiles" type="file" accept="image/jpeg,image/png,image/webp" multiple>
         <button id="printButton" type="button">Печать</button>
         <button id="exportWordButton" type="button">Скачать Word</button>
         <button id="exportExcelButton" type="button">Скачать Excel</button>
@@ -258,6 +263,7 @@
         </section>
 
         <h2>Наблюдение за состоянием реципиента</h2>
+        <div class="observation-reminder">Значения заполнены по шаблону. Перед печатью или выгрузкой сверьте каждую строку с фактическими измерениями.</div>
         <table class="observation-table">
             <thead>
                 <tr>
@@ -299,8 +305,52 @@
         </label>
     </main>
 
-    <script src="office-templates.js?v=6.2.42"></script>
-    <script src="office-export.js?v=6.2.42"></script>
-    <script src="document-transfer.js"></script><script src="transfusion.js?v=6.2.42"></script>
+    <script src="office-templates.js?v=6.2.68"></script>
+    <script src="office-export.js?v=6.2.68"></script>
+    <script src="document-transfer.js"></script><script src="transfusion.js?v=6.2.68"></script>
+    <dialog id="labelReview" aria-labelledby="labelTitle">
+        <header><strong id="labelTitle">Сверка этикетки · СЗП и эритроцитарная взвесь</strong>
+            <button type="button" id="labelClose">Закрыть</button></header>
+        <p id="labelProgress" role="status"></p>
+        <div class="label-layout">
+            <div class="label-preview"><img id="labelPhoto" alt="Фото этикетки. Нажмите для увеличения"></div>
+            <form id="labelForm" autocomplete="off">
+                <p id="labelNotice"></p>
+                <div id="labelFields"></div>
+                <datalist id="labelOrganizations">
+                    <option value="КГБУЗ «КСПК» Комсомольский-на-Амуре отдел"></option>
+                </datalist>
+                <label><input id="labelVerified" type="checkbox" required> Сверил пациента, компонент и все поля с оригиналом этикетки</label>
+                <p id="labelError" role="alert"></p>
+                <button type="submit">Создать отдельный черновик</button>
+            </form>
+        </div>
+        <button type="button" id="labelSkip">Пропустить фото</button>
+        <small>Фото обрабатываются на этом компьютере. Черновики доступны до закрытия или обновления вкладки. Печать и выгрузка относятся к выбранному протоколу.</small>
+    </dialog>
+    <script src="label-ocr.js?v=6.2.68"></script>
+    <script src="label-review.js?v=6.2.68"></script>
+    <section id="register" hidden>
+        <div class="register-actions">
+            <button type="button" id="backToProtocol">← К протоколам</button>
+            <strong>Лист регистрации трансфузий</strong>
+            <button type="button" id="printRegister">Печать / PDF</button>
+        </div>
+        <div class="register-editor">
+            <div class="register-heading">
+                <b id="registerPatient"></b>
+                <label>№ медицинской карты <input id="registerCard" autocomplete="off"></label>
+                <label>№ палаты <input id="registerRoom" autocomplete="off"></label>
+            </div>
+            <p>Оставьте отмеченными только проведённые трансфузии. Сверьте фактический объём и дату. Правки на этом экране относятся только к листу и хранятся до закрытия вкладки.</p>
+            <div id="registerRows"></div>
+            <p id="registerStatus" role="status"></p>
+        </div>
+        <div id="registerPages"></div>
+    </section>
+    <script src="transfusion-register.js?v=6.2.68"></script>
+    <!-- department-journal:start -->
+    <script src="transfusion-journal.js?v=6.2.68"></script>
+    <!-- department-journal:end -->
 </body>
 </html>

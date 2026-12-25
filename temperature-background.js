@@ -49,7 +49,7 @@
 
     async function movementWard(origin, options, tabId, date, post, zone, previousRevision) {
         const previousDate = core.offset(date, -1);
-        const read = date => sendNative(origin, options, { op: 'read', date, post });
+        const read = date => readWard(origin, options, date, post);
         const dates = globalThis.FillBARSPatientMovement.shiftDates(zone);
         const roster = date === dates.today || date === dates.current
             ? capture(tabId, null, 'roster', options.departments).then(lists => lists.length === 1 ? lists[0] : null, () => null)
@@ -68,7 +68,7 @@
             const names = new Map((copy?.path?.toLowerCase() === options.path.toLowerCase() ? copy.rows || [] : [])
                 .map(row => [row.id, row.name]));
             const saved = new Map((result.sheet?.rows || []).map(row => [row.id, row]));
-            const placements = new Map((result.placements || []).map(row => [row.id, row.post]));
+            const placements = new Map((result.placements || []).map(row => [row.id, row]));
             // Only a matching revision can complete the shared sheet with locally saved blank rows.
             if (!patients && copy?.revision && !copy.pending && copy.revision === result.sheet?.revision &&
                 copy.path?.toLowerCase() === options.path.toLowerCase()) {
@@ -90,7 +90,8 @@
 
     function rowsForPost(patients, saved, names, placements, profiles, post) {
         return Array.from(patients || saved.values()).flatMap(row => {
-            if ((placements.get(row.id) ?? core.station(row.room)) !== post) return [];
+            const placement = placements.get(row.id);
+            if ((core.matchingPlacement(row,placement) ? placement.post : core.station(row.room)) !== post) return [];
             const recorded = saved.get(row.id);
             return [{
                 id: row.id,
@@ -108,6 +109,19 @@
             if (!paths.has(key)) paths.set(key, path);
         }
         return [...paths.values()];
+    }
+
+    async function readWard(origin, options, date, post) {
+        const result = await sendNative(origin, options, { op:'read', date, post });
+        if (!result.wardMoves) return result;
+        // The installed Windows host already supports a two-day, all-post snapshot.
+        // Keep the requested sheet from the revision-checked read above.
+        const snapshot = await sendNative(origin,options,{op:'summary',date:core.offset(date,-1),next:date})
+            .catch(()=>null);
+        const sheets = (snapshot?.sheets || []).filter(sheet=>sheet.date !== date || sheet.post !== post);
+        if (result.sheet) sheets.push(result.sheet);
+        return {...result, placements:core.wardLayout(date,sheets,result.placements),
+            layoutUnavailable:!Array.isArray(snapshot?.sheets)};
     }
 
     async function sendNative(origin, options, operation) {
@@ -136,7 +150,7 @@
         const target = frameId == null ? { tabId, allFrames: true } : { tabId, frameIds: [frameId] };
         const hasPermission = await chrome.permissions.contains({ origins: [matchPattern((await chrome.tabs.get(tabId)).url)] });
         const fileTarget = hasPermission ? target : { tabId };
-        const files = ['targets', 'registrationPatient'].includes(operation)
+        const files = ['targets', 'historyTargets', 'registrationPatient'].includes(operation)
             ? ['kidney-bars-adapter.js', 'temperature-bars.js'] : ['temperature-bars.js'];
         await chrome.scripting.executeScript({ target: fileTarget, world: 'MAIN', files });
         const frames = await chrome.scripting.executeScript({
@@ -295,18 +309,23 @@
         if (page !== extensionPage && !fromPopup && !fromMovement) {
             const origin = barsOrigin(sender.url);
             const options = await settings(origin);
-            if (!options.path || !origin || !sender.tab?.id || await overlayPreference(origin) === false) {
+            if (!options.path || !origin || !sender.tab?.id) {
                 return { configured: false };
             }
-            const [targets = []] = await capture(sender.tab.id, sender.frameId, 'targets');
+            const historyOnly = !(await overlaySettings(origin, options)).enabled;
+            if (historyOnly && !message.hasHistory && message.op !== 'open') return { configured: false };
+            const [targets = []] = await capture(sender.tab.id, sender.frameId, historyOnly ? 'historyTargets' : 'targets');
             if (message.op === 'open') {
                 const target = targets.find(target => target.key === message.key);
                 if (!target) throw new Error('Пациент больше не отображается в БАРСе.');
                 const resolved = target.id || identities((await summary(origin, options)).sheets)(target);
                 if (!resolved || resolved !== message.id) throw new Error('Не удалось сверить госпитализацию.');
-                return openCard(origin, { ...target, id: resolved, source: { tabId: sender.tab.id, frameId: sender.frameId } });
+                if (message.view != null && !['chart', 'register'].includes(message.view)) throw new Error('Неизвестная страница.');
+                return openCard(origin, { ...target, id: resolved, source: { tabId: sender.tab.id, frameId: sender.frameId } }, message.view);
             }
             if (message.op !== 'overlay') throw new Error('Недоступно.');
+            if (historyOnly) return { configured: false, targets: targets.map(({ key, id }) =>
+                ({ key, id, latest: [], buttonsOnly: true })) };
             if (!targets.length) return { configured: false };
             const [list, histories] = await Promise.all([
                 listOverlay(origin, options, targets.filter(target => !target.history)),
@@ -445,10 +464,11 @@
             const patients = rosters[0];
             if (!fromMovement) return { patients };
             const { post } = message;
-            const { placements } = await sendNative(origin, options, { op: 'read', date: core.day(), post });
-            const assigned = new Map(placements.map(row => [row.id, row.post]));
+            const { placements } = await readWard(origin, options, core.day(), post);
+            const assigned = new Map(placements.map(row => [row.id, row]));
             const available = patients.flatMap(row => {
-                const station = assigned.get(row.id) ?? core.station(row.room);
+                const place = assigned.get(row.id);
+                const station = core.matchingPlacement(row,place) ? place.post : core.station(row.room);
                 if (station === post) return [row];
                 return !station && row.dayCare ? [{ ...row, unassigned: true }] : [];
             });
@@ -464,6 +484,7 @@
         }
         if (['probe', 'read', 'write'].includes(message.op)) {
             const { op, date, post, base, revision, rows } = message;
+            if (op === 'read') return readWard(origin,options,date,post);
             let nativeOp = op;
             if (op === 'write') {
                 const capabilities = await sendNative(origin, options, { op: 'probe' });
@@ -489,6 +510,15 @@
     }
 
     chrome.runtime.onMessage.addListener((message, sender, respond) => {
+        if (message?.type === 'fillbars-patient-metrics' && sender.id === chrome.runtime.id && sender.tab?.id) {
+            const origin = barsOrigin(sender.url);
+            if (origin) void settings(origin).then(options => {
+                if (options.path) return chrome.scripting.executeScript({
+                    target: { tabId: sender.tab.id, frameIds: [sender.frameId] }, files: ['temperature-bridge.js']
+                });
+            }).catch(() => {});
+            return false;
+        }
         if (message?.type !== kind) return false;
         handle(message, sender).then(result => respond({ ok: true, result }),
             error => respond({ ok: false, error: error.message }));

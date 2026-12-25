@@ -137,6 +137,7 @@
     }
 
     function syncRecipientBloodGroup() {
+        if (globalScope.document.getElementById('transfusionSheet')?.dataset?.labelDraft) return;
         const recipientAbo = globalScope.document.getElementById('recipientAbo');
         const recipientRh = globalScope.document.getElementById('recipientRh');
         const donorAbo = globalScope.document.getElementById('donorAbo');
@@ -202,7 +203,8 @@
             .replace(/_+/g, '_')
             .replace(/^_|_$/g, '')
             .slice(0, 80);
-        return `Протокол_трансфузии_${safeIdentity || 'без_номера'}`;
+        const unit = getControlExportValue('componentUnitNumber').replace(/\D/g, '');
+        return `Протокол_трансфузии_${safeIdentity || 'без_номера'}` + (unit ? '_' + unit : '');
     }
 
     function exportToWord() {
@@ -289,6 +291,8 @@
         const payload = getPayloadKey() ? await globalThis.FillBARSDocuments.take(getPayloadKey(), 'barsTransfusionPayload:') : null;
         render(payload);
 
+        globalScope.initTransfusionRegister?.(payload?.patient || {});
+        globalScope.initTransfusionJournal?.(payload);
         globalScope.document.getElementById('printButton')?.addEventListener('click', () => globalScope.print());
         globalScope.document.getElementById('exportWordButton')?.addEventListener('click', exportToWord);
         globalScope.document.getElementById('exportExcelButton')?.addEventListener('click', exportToExcel);

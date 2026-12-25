@@ -4,7 +4,7 @@
 
 const CONFIG_FILE_NAME = 'fillbars-config.json';
 const DRUG_CATALOG_FILE_NAME = 'drug-catalog-zhvnlp-2025.json';
-const EXTENSION_VERSION = '6.2.42';
+const EXTENSION_VERSION = '6.2.68';
 let CONFIG_TEMPLATES = {};
 let CONFIG_ACTIVE_PROFILE_NAMES = [];
 let CONFIG_RESEARCH_CATALOG = {};
@@ -1296,7 +1296,11 @@ async function openTransfusionProtocol() {
         const patient = getPatientPrintFields(patientData);
         await openTransfusionPayload({
             generatedAt: new Date().toISOString(),
-            patient
+            // department-journal:start
+            hospital: { origin:patientData.barsOrigin, admission:patientData.admissionId,
+                start:patient.startDate, history:patientData.historyNumber },
+            // department-journal:end
+            patient: { ...patient, medicalCardNumber: String(patientData.medicalCardNumber || '').trim() }
         });
 
         const missing = [
@@ -1526,6 +1530,87 @@ async function initTemperatureOverlayControl() {
     }
 }
 
+async function initSemdCertificate(tabId) {
+    const box = document.getElementById('semdCertSettings');
+    const info = document.getElementById('semdCertInfo');
+    const list = document.getElementById('semdCertList');
+    const save = document.getElementById('semdCertSave');
+    box.hidden = false;
+    list.hidden = save.hidden = true;
+    info.textContent = 'Для выбора откройте один СЭМД в БАРС и снова зайдите в настройки.';
+    const readFrames = () => chrome.scripting.executeScript({
+        target: {tabId, allFrames:true}, world:'MAIN',
+        func: () => window.FillBARSSemd?.certificateSettings?.()
+    });
+    let available = (await readFrames()).filter(f => f.result);
+    for (let i = 0; i < 32 && available.length === 1; i++) {
+        const state = available[0].result;
+        if (!state.pending && state.choices?.length !== 0) break;
+        info.textContent = 'Жду загрузки сертификатов БАРС…';
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (box.hidden) return;
+        available = (await readFrames()).filter(f => f.result);
+    }
+    if (available.length !== 1 && info.textContent.startsWith('Жду'))
+        info.textContent = 'Откройте одну форму подписи и снова зайдите в настройки.';
+    if (available.length !== 1) return;
+    const {documentId, result} = available[0];
+    if (result.active) {
+        info.textContent = (result.enabled ? 'Быстрая подпись включена' : 'Сертификат запомнен') +
+            ' · …' + result.active.slice(-10) + '. Для смены отключите выбор в дневнике.';
+        return;
+    }
+    if (!result.choices?.length) {
+        info.textContent = 'БАРС не показал доступные сертификаты. Дождитесь загрузки формы и откройте настройки снова.';
+        return;
+    }
+    list.replaceChildren(new Option('Выберите сертификат', ''));
+    for (const {cert, label, until} of result.choices) {
+        const expiry = until ? ' до ' + new Date(until).toLocaleDateString('ru-RU') : '';
+        const option = new Option('…' + cert.slice(-10) + expiry + ' · ' + (label || 'КриптоПро'), cert);
+        option.title = cert;
+        list.add(option);
+    }
+    if (result.saved) list.value = result.saved;
+    else if (result.choices.length === 1) list.selectedIndex = 1;
+    list.disabled = false;
+    list.hidden = save.hidden = false;
+    save.disabled = !list.value;
+    list.onchange = () => { save.disabled = !list.value; };
+    save.textContent = result.type ? 'Включить до закрытия вкладки' : 'Запомнить только сертификат';
+    info.textContent = result.type
+        ? '«Подписать сразу» выберет этот сертификат в БАРС и подпишет один СЭМД этого типа без повторного просмотра.'
+        : (result.error || 'БАРС не подтвердил документ.') + ' Можно сохранить сертификат без включения быстрой подписи.';
+    save.onclick = async event => {
+        if (!event.isTrusted || !list.value) return;
+        const cert = list.value;
+        list.disabled = save.disabled = true;
+        try {
+            const target = { tabId, documentIds:[documentId] };
+            const [checked] = await chrome.scripting.executeScript({target, world:'MAIN',
+                args:[cert, result.type], func:(c,t) => window.FillBARSSemd?.certificateSettings(c,t)});
+            if (checked?.result?.cert !== cert || checked.result.type !== result.type) throw Error();
+            const [applied] = await chrome.scripting.executeScript({target, world:'MAIN',
+                args:[checked.result], func: async pref => {
+                    const api = window.FillBARSSemd;
+                    if (!api || (await api.preference())?.type) return;
+                    api.restore(pref, true);
+                    const active = await api.preference();
+                    if (active?.cert === pref.cert && active.type === pref.type)
+                        return {origin:location.origin, path:location.pathname};
+                }});
+            if (!applied?.result) throw Error();
+            await chrome.storage.session.set({['fillbars-semd-cert-' + tabId]: {...applied.result, cert, type:result.type}});
+            list.hidden = save.hidden = true;
+            info.textContent = result.type
+                ? 'Включено до закрытия вкладки · …' + cert.slice(-10) + '. Текущий документ подпишите вручную.'
+                : 'Сертификат …' + cert.slice(-10) + ' сохранён до закрытия вкладки. В дневнике нажмите «Включить быструю подпись», затем «Подписать сразу» у проверенного протокола.';
+        } catch {
+            info.textContent = 'Проверьте сертификат и состояние быстрой подписи в БАРС. Откройте настройки заново.';
+        }
+    };
+}
+
 async function initPatientMetricsControls(history = false) {
     const epicrisis = history === 'epicrisis';
     const semd = history === 'semd';
@@ -1557,7 +1642,7 @@ async function initPatientMetricsControls(history = false) {
             if (!frames.some(frame => frame.result)) return;
         }
         const hint = semd
-            ? "Если БАРС уже указал ваш сертификат, нажмите «Запомнить для подписи из списка». До закрытия вкладки кнопка «Подписать сразу» запускает подпись без просмотра. В режиме «СЭМД за день» подтверждайте каждую подпись вручную."
+            ? "Выберите сертификат ниже или запомните его в форме БАРС. С быстрой подписью в «СЭМД за день» можно подписать отмеченные протоколы по очереди. В отдельных вкладках подпись остаётся ручной."
             : epicrisis
             ? 'Флажок «Э» рядом с номером ИБ появляется только в дни, кратные выбранному числу. День поступления — первый. Написанные документы не проверяются. Настройка не отключает напоминания о КЭК.'
             : repeat
@@ -1568,6 +1653,7 @@ async function initPatientMetricsControls(history = false) {
         checkbox.checked = enabled;
         checkbox.disabled = false;
         status.textContent = hint;
+        if (semd && enabled) void initSemdCertificate(tab.id).catch(() => {});
         if (repeat || epicrisis) {
             const savedDays = (await chrome.storage.local.get(daysKey))[daysKey];
             let days = Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 365 ? savedDays : epicrisis ? 10 : 7;
@@ -1619,6 +1705,10 @@ async function initPatientMetricsControls(history = false) {
                     enabled = false;
                 }
                 status.textContent = hint;
+                if (semd) {
+                    document.getElementById('semdCertSettings').hidden = !enabled;
+                    if (enabled) void initSemdCertificate(tab.id).catch(() => {});
+                }
             } catch {
                 status.textContent = 'Не удалось сохранить настройку. Повторите попытку.';
             } finally {
@@ -2374,6 +2464,10 @@ async function readPatientDataFromBarsPage(options = {}) {
     }
     return {
         ...cardData,
+        // department-journal:start
+        barsOrigin: location.origin,
+        admissionId: historyForm ? getHistoryIdentity().split('|')[2] : '',
+        // department-journal:end
         diagnosis: getHistoryCaption('MKB_CLINIC_EXACT') || getHistoryCaption('MKB_DEP_EXACT')
             || getHistoryCaption('MKB_FINAL_EXACT') || getHistoryCaption('MKB_RECEIVE_EXACT')
             || getHistoryCaption('MKB_SEND_EXACT'),

@@ -39,6 +39,40 @@
         return number <= lastRoom ? 3 : 0;
     }
 
+    // Keep only bed assignments. Previous observations never become today's rows.
+    function wardLayout(date, sheets, explicit = []) {
+        const layout = new Map(explicit.map(p => [p.id, p]));
+        const blocked = new Set(layout.keys());
+        for (const day of [date, offset(date, -1)]) {
+            const candidates = new Map();
+            for (const sheet of sheets) {
+                if (sheet?.date !== day || ![1,2,3].includes(sheet.post)) continue;
+                for (const row of sheet.rows || []) {
+                    if (!id(row.id) || blocked.has(row.id)) continue;
+                    const post = station(row.room);
+                    if (!post || (post !== sheet.post && !(sheet.post === 2 && isRoomNine(row)))) continue;
+                    const entry = { id:row.id, post, room:row.room, bed:row.bed || '',
+                        caseId:row.caseId, cardId:row.cardId, fromDate:day };
+                    const other = candidates.get(row.id);
+                    if (other === null || (other && (roomKey(other.room) !== roomKey(entry.room) ||
+                        bedNumber(other.bed,other.room) !== bedNumber(entry.bed,entry.room)))) {
+                        candidates.set(row.id,null);
+                    } else candidates.set(row.id,entry);
+                }
+            }
+            for (const [key,entry] of candidates) {
+                blocked.add(key);
+                if (entry) layout.set(key,entry);
+            }
+        }
+        return [...layout.values()];
+    }
+
+    function matchingPlacement(patient, placement) {
+        return placement && placement.id === patient.id &&
+            !['caseId','cardId'].some(key=>patient[key] && placement[key] && patient[key] !== placement[key]);
+    }
+
     function parse(value) {
         const input = String(value ?? '').trim().replace(',', '.');
         if (!input) return null;
@@ -205,7 +239,7 @@
     const api = {
         id, day, offset, station, roomKey, bedNumber, parse, maskTemperature, parseWardTemperature, wardTemperatureOutOfRange,
         wardTemperatureLimits, parseUrine, format, lastRoom,
-        isRoomNine, isOutsideDepartment, latestEntries, latestUrine, registerMeasurements, roomMap
+        isRoomNine, isOutsideDepartment, latestEntries, latestUrine, registerMeasurements, roomMap, wardLayout, matchingPlacement
     };
     scope.FillBARSTemperatureCore = api;
     if (typeof module !== 'undefined') module.exports = api;

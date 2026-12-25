@@ -162,7 +162,7 @@ async function readPatient({wrong=false,equal=true,blood=false,discharge='25.09.
  dom.window.document.querySelector('.hosp_history_new').form={page:{getVar:n=>vars[n],getCaption:n=>captions[n]||''}};
  dom.window.document.querySelector('.persmedcard_edit').form={page:{getVar:n=>n==='AGENT'?(wrong?'OTHER':'A'):''}};
  let closed=0;
- const context={document:dom.window.document,window:dom.window,console,setTimeout,clearTimeout};
+ const context={document:dom.window.document,window:dom.window,location:dom.window.location,console,setTimeout,clearTimeout};
  if(blood){context.openWindow=(options)=>{const page={setVar:(n,v)=>assert.equal(v,vars[n]),getVar:n=>({BLOODGROUPE:'A(II)',RHESUS:0}[n]),getCaption:()=>'',executeServerAction:(n,ok)=>ok()};queueMicrotask(()=>options.onshow.call({page}));return page;};context.closeWindow=()=>closed++;}
  const result=await vm.runInNewContext(popupFunction('readPatientDataFromBarsPage')+';readPatientDataFromBarsPage()',context);
  dom.window.close();return {result,closed};

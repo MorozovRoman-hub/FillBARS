@@ -519,10 +519,27 @@
         if (!patients && !remote && !local && !legacy.length) throw rosterError;
         const pending = local?.pending && sameFolder(local);
         const copy = pending ? local : remote || (remoteError && local);
-        const placements = new Map((remoteLayout?.placements || local?.placements || []).map(placement => [placement.id, placement]));
+        let layout = remoteLayout?.placements || (local && sameFolder(local) ? local.placements : []) || [];
+        if (remoteError || remoteLayout?.layoutUnavailable) {
+            const yesterday = core.offset(date,-1);
+            const copies = await Promise.all([1,2,3].map(async station=>{
+                const key = 'temperature-ward:' + config.origin + ':' + station + ':' + yesterday;
+                const cached = (await chrome.storage.local.get(key).catch(()=>({})))[key];
+                return cached?.date === yesterday && cached.post === station &&
+                    (cached.path || '').toLowerCase() === (config.options.path || '').toLowerCase() ? cached : null;
+            }));
+            layout = core.wardLayout(date,[...copies,copy],layout);
+        }
+        const placements = new Map(layout.map(placement => [placement.id, placement]));
+        let inherited = 0;
         patients = patients?.map(patient => {
             const placement = placements.get(patient.id);
-            return placement ? { ...patient, room: placement.room, bed: placement.bed } : patient;
+            if (!core.matchingPlacement(patient,placement)) {
+                placements.delete(patient.id);
+                return patient;
+            }
+            if (placement.fromDate && placement.fromDate !== date && placement.post === post) inherited++;
+            return { ...patient, room: placement.room, bed: placement.bed };
         });
         const filtered = patients?.filter(patient => core.station(patient.room) === post);
         const unassigned = patients?.filter(patient => !core.station(patient.room)) || [];
@@ -568,7 +585,9 @@
             status([remoteError && 'Сетевая копия недоступна. ' + remoteError.message,
                 rosterError && 'Список БАРСа недоступен. Показаны сохранённые строки.'].filter(Boolean).join(' '), true);
         } else {
-            status('Пациентов в ведомости: ' + current.fields.length + '.');
+            const notice = remoteLayout?.layoutUnavailable ? ' Не удалось проверить предыдущую ведомость в общей папке. Проверьте палаты.' : '';
+            status('Пациентов в ведомости: ' + current.fields.length + '.' +
+                (inherited ? ' Размещение за ' + displayDate(core.offset(date,-1)) + ' учтено для ' + inherited + '.' : '') + notice, !!notice);
         }
     }
 
@@ -677,12 +696,12 @@
                 for (const row of rows) if (core.isRoomNine(row) && hasValues(row)) current.roomNineOverrides.add(row.id);
             }
             changed = false;
-            // Share rows with recorded values or placements. The local copy keeps the full ward list for offline printing.
+            // An assigned bed is part of the shared roster even before measurements are entered.
             if (!config.options.path) {
                 status('Сохранено на этом компьютере. Укажите общую папку для отправки.', true);
                 return;
             }
-            const shared = rows.filter(row => hasValues(row) || current.roomNineOverrides.has(row.id))
+            const shared = rows.filter(row => core.station(row.room) === post || hasValues(row) || current.roomNineOverrides.has(row.id))
                 .map(({ name, ...row }) => row);
             try {
                 const result = await call('write', { post, date, base, revision: localId, rows: shared });

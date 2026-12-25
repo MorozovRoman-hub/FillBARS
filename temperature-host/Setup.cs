@@ -223,7 +223,7 @@ internal sealed class SetupForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
         layout.Controls.Add(new Label {
-            Text = "Компонент температурного листа", Font = new Font(Font.FontFamily, 15F, FontStyle.Bold),
+            Text = "Обмен данными отделения", Font = new Font(Font.FontFamily, 15F, FontStyle.Bold),
             AutoSize = true
         });
         layout.Controls.Add(new Label {

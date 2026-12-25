@@ -114,10 +114,64 @@
         if(sourceLayout.landscape) printFrame.style.width='calc(297mm + 24px)';
         printFrame.setAttribute('sandbox','allow-same-origin allow-modals');
         printFrame.addEventListener('load',()=>{
+            if(kind==='operationProtocol') printFrame.style.height='1123px';
             try{printFrame.style.height=Math.max(1123,printFrame.contentDocument.documentElement.scrollHeight+8)+'px';}
             catch(_){printFrame.style.height=(sourceLayout.pages*1160)+'px';}
         });
         preview.append(printFrame);
+        if(kind==='operationProtocol') setupOperationView();
+    }
+    function setupOperationView(){
+        const body=document.body, panel=preview.parentElement;
+        const narrow=scope.matchMedia?.('(max-width: 899px)');
+        const note=panel.querySelector('.preview-note');
+        const hint=note.textContent;
+        note.replaceChildren();
+        document.getElementById('print').textContent='Печать';
+        document.getElementById('download').textContent='Скачать Word';
+        function switches(label,items,key,initial){
+            const group=document.createElement('div');
+            group.className='op-switch';
+            group.setAttribute('role','group');
+            group.setAttribute('aria-label',label);
+            function choose(value){
+                body.dataset[key]=value;
+                for(const button of group.children) button.setAttribute('aria-pressed',String(button.value===value));
+                fit();
+            }
+            for(const [value,title] of Object.entries(items)){
+                const button=document.createElement('button');
+                button.type='button';
+                button.textContent=title;
+                button.value=value;
+                button.onclick=()=>choose(value);
+                group.append(button);
+            }
+            choose(initial);
+            return {group,choose};
+        }
+        function fit(){
+            // Масштабируем только экранное представление, оставляя размеры Word-бланка для печати.
+            if(!printFrame.offsetWidth || !preview.clientWidth) return;
+            const width=(preview.clientWidth-2)/printFrame.offsetWidth;
+            const height=(panel.clientHeight-note.offsetHeight-20)/printFrame.offsetHeight;
+            const scale=Math.max(.01,Math.min(width,body.dataset.fit==='all'?height:1.35));
+            preview.style.height=Math.ceil(printFrame.offsetHeight*scale)+'px';
+            printFrame.style.transform='translateX(-50%) scale('+scale+')';
+        }
+        const view=switches('Вид редактора',{fields:'Поля',split:'Рядом',paper:'Протокол'},'view',narrow?.matches?'fields':'split');
+        document.getElementById('title').after(view.group);
+        narrow?.addEventListener('change',()=>{if(narrow.matches && body.dataset.view==='split') view.choose('fields');});
+        const caption=document.createElement('span');
+        caption.textContent='Предпросмотр';
+        caption.title=hint;
+        note.append(caption,switches('Масштаб',{width:'По ширине',all:'Целиком'},'fit','width').group);
+        printFrame.addEventListener('load',fit);
+        if(scope.ResizeObserver){
+            const observer=new ResizeObserver(fit);
+            observer.observe(panel);
+            observer.observe(preview);
+        }
     }
     if(sourceImage){
         document.body.classList.add('operation-print','central-catheter-print');
@@ -167,12 +221,107 @@
             }
         });
     }
+    const operationTimes={};
+    function updateOperationDuration(){
+        const {operationStart:start,operationEnd:end}=operationTimes;
+        const minutes=(end-start)/60000;
+        let duration='';
+        if(Number.isFinite(end)){
+            const message=minutes<0?'Окончание раньше начала. Проверьте дату и время.':'';
+            document.getElementById('operationEnd').setCustomValidity(message);
+            document.getElementById('operationEndError').textContent=message;
+        }
+        if(minutes>=0){
+            const hours=Math.floor(minutes/60);
+            duration=(hours?hours+' ч ':'')+(minutes%60)+' мин';
+        }
+        values.operationDuration=duration;
+        document.getElementById('operationDuration').value=duration;
+    }
+    function operationDateTime(input,label){
+        const row=document.createElement('span');
+        row.className='op-datetime';
+        const date=document.createElement('input');
+        date.type='date';
+        date.min='2000-01-01';
+        date.max='2099-12-31';
+        date.setAttribute('aria-label',label.textContent+' — календарь');
+        date.title='Выбрать дату';
+        const time=document.createElement('input');
+        time.type='time';
+        time.setAttribute('aria-label',label.textContent+' — выбор времени');
+        time.disabled=true;
+        time.title='Сначала укажите дату';
+        input.placeholder='дд.мм.гг чч.мм';
+        input.inputMode='numeric';
+        input.title='День, месяц, год (две цифры), часы и минуты';
+        const error=document.createElement('small');
+        error.id=input.id+'Error';
+        input.setAttribute('aria-describedby',error.id);
+        function update(){
+            const parts=input.value.match(/^(\d\d)\.(\d\d)\.(\d\d)(?: (.*))?$/);
+            date.value=parts?'20'+parts[3]+'-'+parts[2]+'-'+parts[1]:'';
+            time.value=parts?.[4]?.replace('.',':')||'';
+            time.disabled=!date.value;
+            time.title=date.value?'Выбрать время':'Сначала укажите дату';
+            const message=!input.value?'':parts&&!date.value?'Проверьте дату':
+                !date.value?'Введите дату и время':!time.value?'Введите время от 00.00 до 23.59':'';
+            input.setCustomValidity(message);
+            error.textContent=message;
+            values[input.id]=message?'':input.value;
+            // Обе части заданы по часам на бланке, без пересчёта часового пояса браузера.
+            operationTimes[input.id]=date.valueAsNumber+time.valueAsNumber;
+            updateOperationDuration();
+            refresh();
+        }
+        input.addEventListener('input',()=>{
+            const raw=input.value;
+            let count=raw.slice(0,input.selectionStart).replace(/\D/g,'').length;
+            let digits=raw.replace(/\D/g,'');
+            if(/^\d{2}\.\d{2}\.20\d{2}\s\d{2}[:.]\d{2}$/.test(raw)){
+                digits=digits.slice(0,4)+digits.slice(6);
+                count=10;
+            }
+            const groups=digits.slice(0,10).match(/\d{1,2}/g)||[];
+            input.value=groups.map((g,i)=>['','.','.',' ','.'][i]+g).join('');
+            const pos=count+Math.max(0,Math.floor((count-1)/2));
+            input.setSelectionRange(pos,pos);
+            update();
+        });
+        input.addEventListener('keydown',event=>{
+            if(input.selectionStart!==input.selectionEnd) return;
+            const pos=input.selectionStart;
+            if(event.key==='Backspace' && /[. ]/.test(input.value[pos-1])) input.setSelectionRange(pos-2,pos);
+            if(event.key==='Delete' && /[. ]/.test(input.value[pos])) input.setSelectionRange(pos,pos+2);
+        });
+        date.addEventListener('change',()=>{
+            const [year,month,day]=date.value.split('-');
+            input.value=year?day+'.'+month+'.'+year.slice(2)+' '+(input.value.split(' ')[1]||''):'';
+            update();
+            input.focus();
+            input.setSelectionRange(9,input.value.length);
+        });
+        time.addEventListener('change',()=>{
+            input.value=input.value.slice(0,8)+' '+time.value.replace(':','.');
+            update();
+        });
+        row.append(input,date,time);
+        label.append(row,error);
+    }
     const choiceSectionByField=new Map();
     if(kind==='oncology') for(const section of oncologyChoiceSections){
         section.fields=Object.keys(template.checkboxes||{}).filter(field=>section.rows.some(row=>field.startsWith(`check${row}x`)));
         for(const field of section.fields) choiceSectionByField.set(field,section);
     }
     for(const field of template.fields){
+        if(kind==='operationProtocol'){
+            const title=({protocolNumber:'Реквизиты и пациент',operationStart:'Операция',diagnosis:'Диагноз и риск',operationPlan:'Ход операции',instrumentCount:'Контроль и результат',doctorName:'Операционная бригада'})[field];
+            if(title){
+                const heading=document.createElement('h2');
+                heading.textContent=title;
+                container.append(heading);
+            }
+        }
         if(template.fieldSections?.[field]){
             const heading=document.createElement('h2');heading.className='field-section-title';heading.textContent=template.fieldSections[field];container.append(heading);
         }
@@ -248,10 +397,28 @@
         label.textContent=check ? template.checkboxes[field] : template.labels?.[field]||labels[field]||field;
         input.id=field;input.name=field;label.htmlFor=field;
         if(check){ input.type='checkbox';values[field]='□'; } else input.value=values[field]||'';
+        if(kind==='operationProtocol' && ['operationStart','operationEnd'].includes(field)){
+            operationDateTime(input,label);
+            container.append(label);
+            continue;
+        }
+        if(kind==='operationProtocol' && field==='operationDuration'){
+            input.readOnly=true;
+            input.placeholder='Рассчитается после ввода начала и окончания';
+        }
         input.addEventListener('input',()=>{values[field]=check?(input.checked?'☑':'□'):input.value;refresh();});
         label.append(input);container.append(label);
     }
+    function validOperationDates(){
+        if(kind!=='operationProtocol') return true;
+        const invalid=container.querySelector('.op-datetime input:invalid');
+        if(!invalid) return true;
+        if(document.body.dataset.view==='paper') document.querySelector('.op-switch [value=fields]').click();
+        invalid.reportValidity();
+        return false;
+    }
     document.getElementById('print').addEventListener('click',async()=>{
+        if(!validOperationDates()) return;
         if(sourceImage){
             await Promise.all([...preview.querySelectorAll('img')].map(img=>img.decode().catch(()=>undefined)));
             const clipped=[...printFields].filter(([_field,element])=>element.scrollWidth>element.clientWidth+1||element.scrollHeight>element.clientHeight+1).map(([field])=>labels[field]||field);
@@ -264,11 +431,22 @@
         window.print();
     });
     document.getElementById('download').addEventListener('click',()=>{
+        if(!validOperationDates()) return;
         try {
             const bytes=createFile(template,values);
             const mime=template.extension==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-            const url=URL.createObjectURL(new Blob([bytes],{type:mime})),link=document.createElement('a');
-            link.href=url;link.download=`FillBARS-${kind}-${new Date().toISOString().slice(0,10)}.${template.extension}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+            const operation=kind==='operationProtocol';
+            const url=URL.createObjectURL(new Blob([bytes],{type:operation?'application/octet-stream':mime}));
+            const link=document.createElement('a');
+            link.href=url;
+            link.download=`FillBARS-${kind}-${new Date().toISOString().slice(0,10)}.${template.extension}`;
+            if(operation){
+                // Если браузер игнорирует download, просмотрщик не должен заменить редактор.
+                link.target='_blank';
+                link.rel='noopener noreferrer';
+            }
+            try { link.click(); }
+            finally { setTimeout(()=>URL.revokeObjectURL(url),operation?30000:1000); }
         }catch(error){document.getElementById('notice').textContent='Не удалось создать файл: '+error.message;}
     });
     refresh();

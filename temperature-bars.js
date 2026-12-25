@@ -1,7 +1,7 @@
 (() => {
     'use strict';
     // Replace an older adapter left in the page by a previous extension version.
-    const revision = 1;
+    const revision = 2;
     if (globalThis.FillBARSTemperatureBars?.revision === revision) return;
 
     const nurse = '[cmptype="Grid"][name="GRID_HH"]';
@@ -245,8 +245,10 @@
                 const caption = field => String(page.getCaption?.(field) ||
                     history.querySelector(`[name="${field}"]`)?.textContent || '').trim();
                 const name = caption('PAT_FIO');
+                const menu = history.querySelector('[name="hh_dietary_tr"], [name="DIET_COUNT"], [name="label_hp_meas_prescs"]');
                 const signal = history.querySelector('[name="SIGNAL_INFO"]');
-                const cell = signal?.closest('td') || signal?.parentElement;
+                const cell = menu?.closest('.time_div') || menu?.closest('table')?.parentElement ||
+                    signal?.closest('td') || signal?.parentElement;
                 if (!record || !cardId || !name || !cell || !history.contains(cell)) return [];
                 const key = ['history', index, record, cardId, caseId].join(':');
                 markTarget(history, cell, key);
@@ -272,7 +274,7 @@
             const linkCard = d3 ? id(link?.getAttribute('keyvalue')) : '';
             const cardId = dataCard || linkCard;
             const listId = d3 ? id(data?.ID) : '';
-            const cell = placement(row, grid);
+            const cell = placement(row, grid) || ((legacyDoctor || grid.matches('[name="gridHealingDoctor"]')) && link?.closest('td'));
             if (!data || !link?.textContent.trim() || !cell || (linkCard && dataCard && linkCard !== dataCard) ||
                 (!record && !(caseId && cardId) && !(listId && (caseId || cardId)))) return [];
             const key = [grid.getAttribute('name'), index, record, caseId, cardId, listId].join(':');
@@ -320,5 +322,5 @@
         };
     }
 
-    globalThis.FillBARSTemperatureBars = { revision, roster, targets, knownRooms, registrationPatient };
+    globalThis.FillBARSTemperatureBars = { revision, roster, targets, historyTargets, knownRooms, registrationPatient };
 })();

@@ -1,7 +1,7 @@
 (() => {
     'use strict';
-    if (globalThis.FillBARSPatientMetricsBridge === '6.2.42') return;
-    globalThis.FillBARSPatientMetricsBridge = '6.2.42';
+    if (globalThis.FillBARSPatientMetricsBridge === '6.2.68') return;
+    globalThis.FillBARSPatientMetricsBridge = '6.2.68';
 
     const key = `fillbars-patient-metrics:${location.protocol}//${location.hostname}/*`;
     const semdKey = key.replace('patient-metrics', 'semd');
@@ -39,7 +39,7 @@
         } catch {
             status.textContent = 'Не удалось подтвердить открытие. Проверьте вкладки, дату и список перед повтором.';
         } finally {
-            dialog.querySelector('button:last-of-type').disabled = false;
+            (dialog.querySelector('[data-fb-semd-close]') || dialog.querySelector('button:last-of-type'))?.removeAttribute('disabled');
         }
     }, true);
 

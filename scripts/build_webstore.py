@@ -15,6 +15,8 @@ diary-background.js diary-bars-adapter.js diary-core.js diary-icons.svg diary-la
 drug-catalog-zhvnlp-2025.json fill-runner.js fillbars-config.json office-export.js office-templates.js
 popup.html popup.js print.css print.html print.js transfusion.css transfusion.html transfusion.js
 medical-forms.html medical-forms.css medical-forms.js medical-templates.js oncology-templates.js oncology-print-layouts.js histology-template.js histology-print-layout.js commission-templates.js commission-print-layouts.js skt-template.js consent-templates.js extra-templates.js followup-templates.js medical-print-layouts.js operation-catalog.js patient-details-adapter.js LICENSE'''.split()
+RUNTIME_FILES += ['label-ocr.js', 'label-review.js']
+RUNTIME_FILES += ['transfusion-register.js', 'transfusion-register.css']
 RUNTIME_FILES += ['kidney-function.js', 'kidney-bars-adapter.js', 'lab-markers.js', 'lab-trends.js', 'lab-trends.css']
 RUNTIME_FILES += ['clinical-tools.html', 'clinical-tools.css', 'clinical-tools.js', 'clinical-popup.js', 'clinical-tab.js']
 RUNTIME_FILES += ['clinical-respiratory.js', 'clinical-surgery.js', 'clinical-medicine.js']
@@ -23,6 +25,7 @@ RUNTIME_FILES += ['cec-reminders.js', 'cec-reminders.css']
 RUNTIME_FILES += ['discharge.js', 'discharge-popup.js']
 RUNTIME_FILES += ['patient-metrics.js', 'patient-metrics-bridge.js', 'semd-diary.js']
 DEPARTMENT_FILES = (
+    'transfusion-journal.js',
     'temperature.html', 'temperature.css', 'temperature.js', 'temperature-core.js',
     'temperature-background.js', 'temperature-bars.js', 'temperature-bridge.js',
     'patient-movement.html', 'patient-movement.css', 'patient-movement.js',
@@ -43,6 +46,12 @@ class References(HTMLParser):
 def validate(files, full):
     manifest = json.loads(files['manifest.json'])
     assert ('nativeMessaging' in manifest['permissions']) == full
+    assert (b'transfusion-journal.js' in files['transfusion.html']) == full
+    assert (b'department-journal:start' in files['popup.js']) == full
+    assert (('Отделение' if full else 'Магазин') + '</small>') in files['popup.html'].decode('utf-8')
+    if not full:
+        for data in files.values():
+            assert not any(token in data for token in (b'transfusion-add', b'transfusion-list', b'initTransfusionJournal', b'transfusion-pending:'))
     assert set(files).intersection(DEPARTMENT_FILES) == (set(DEPARTMENT_FILES) if full else set())
     assert (DEPARTMENT_IMPORT in files['background.js']) == full
     for element_id in (b'openTemperature', b'temperatureOverlayEnabled', b'temperatureOverlayStatus'):
@@ -81,7 +90,7 @@ def validate(files, full):
 def build(destination, *, full=False):
     runtime = [*RUNTIME_FILES, *DEPARTMENT_FILES] if full else RUNTIME_FILES
     files = {name: (ROOT / name).read_bytes() for name in runtime}
-    for directory in ('images', 'icons'):
+    for directory in ('images', 'icons', 'vendor/label'):
         for p in (ROOT / directory).rglob('*'):
             if p.is_file():
                 files[p.relative_to(ROOT).as_posix()] = p.read_bytes()
@@ -93,12 +102,18 @@ def build(destination, *, full=False):
     manifest = json.loads(files['manifest.json'])
     if not full:
         manifest['permissions'].remove('nativeMessaging')
+        for name in ('popup.js', 'transfusion.html', 'label-review.js'):
+            files[name], count = re.subn(
+                rb'(?m)^[ \t]*(?://|<!--) department-journal:start.*?department-journal:end(?: -->)?\r?\n',
+                b'', files[name], flags=re.DOTALL)
+            assert count == (2 if name == 'popup.js' else 1)
+        files['transfusion.js'] = files['transfusion.js'].replace(b'globalScope.initTransfusionJournal?.(payload);', b'')
         popup, blocks = re.subn(
             rb'[ \t]*<!-- native-temperature:start -->.*?<!-- native-temperature:end -->\r?\n',
             b'', files['popup.html'], flags=re.DOTALL,
         )
         assert blocks == 2, 'Temperature UI markers changed; review packaging'
-        files['popup.html'] = popup
+        files['popup.html'] = popup.replace('id="edition">Отделение'.encode(), 'id="edition">Магазин'.encode())
         assert files['background.js'].count(DEPARTMENT_IMPORT) == 1, 'Temperature import changed; review packaging'
         files['background.js'] = files['background.js'].replace(DEPARTMENT_IMPORT, b'')
     # Match the icon already used by the extension action if no standalone icon is configured.

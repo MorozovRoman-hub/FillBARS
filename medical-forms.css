@@ -19,3 +19,62 @@ body:not(.source-layout):not(.operation-print) #preview.oncology{padding:15mm}
 }
 
 .field-section-title{font-size:15px;margin:22px 0 13px;padding-top:12px;border-top:1px solid #ccd8d0}.field-section-title:first-child{margin-top:0;padding-top:0;border-top:0}
+@media screen {
+  body.operation-editor {height:100dvh;display:flex;flex-direction:column;background:#eef3f4;color:#203a40}
+  .operation-editor header {padding:10px 18px;gap:10px;flex-wrap:wrap;border-color:#d6e0e3}
+  .operation-editor h1 {font-size:19px}
+  .operation-editor button {font:600 14px system-ui;padding:8px 14px}
+  .operation-editor #print {background:white;color:#186748;border-color:#aacbbd}
+  .operation-editor button:hover {filter:brightness(.94)}
+  .operation-editor #notice {margin:8px 16px;padding:7px 12px;font-size:13px;line-height:1.4;border-left:3px solid #e6b54d;color:#634910;max-height:18vh;overflow:auto;flex:none}
+  .op-switch {display:flex;gap:2px;background:#e8eff0;padding:3px;border-radius:9px}
+  .op-switch button {color:#465f64;background:transparent;border:none;padding:6px 12px;font-size:13px}
+  .op-switch button[aria-pressed=true] {color:#146949;background:white;box-shadow:0 1px 4px #163c3626}
+  .operation-editor header .op-switch {margin-right:auto}
+  body.operation-editor main {min-height:0;flex:1;grid-template-columns:clamp(380px,40vw,660px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:14px;padding:2px 16px 14px}
+  body.operation-editor:not([data-view=split]) main {grid-template-columns:minmax(0,1fr)}
+  .operation-editor[data-view=paper] #fields,.operation-editor[data-view=fields] main>section {display:none}
+  body.operation-editor #fields,.operation-editor main>section {height:100%;max-height:none;overflow:auto;min-width:0;border:1px solid #d5e0e3;border-radius:12px;scrollbar-color:#a9bfbc transparent;scrollbar-width:thin}
+  .operation-editor[data-view=fields] #fields {width:min(100%,1040px);margin:auto}
+  .operation-editor #fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-content:start;container-type:inline-size}
+  .operation-editor[data-view=paper] #fields {display:none}
+  .operation-editor #fields>* {grid-column:1/-1;min-width:0;margin:0}
+  .operation-editor #fields h2 {font-size:15px;color:#17694e;padding:12px 0 7px;border-bottom:1px solid #ddeae6}
+  .operation-editor #fields h2:first-child {padding-top:0}
+  .operation-editor :is(input,textarea,select) {border:1px solid #c8d6da;border-radius:6px;color:#152f37;padding:8px 10px}
+  .operation-editor :is(input,textarea,select):focus {outline:3px solid #ddf4ea;border-color:#238560}
+  @container (min-width:400px) {
+    .operation-editor #fields label:is([for=department],[for=historyNumber],[for=operationStart],[for=operationEnd],[for=bloodGroupAbo],[for=bloodGroupRh],[for=instrumentCount],[for=swabCount]) {grid-column:span 1}
+  }
+  body.operation-editor main>section {background:#dfe8eb;overflow-x:hidden;scroll-padding-top:55px}
+  .operation-editor .preview-note {position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;margin:0 0 9px;padding:7px 14px;background:white;font-size:14px;font-weight:600;color:#29474f}
+  body.operation-editor #preview {position:relative;margin:0 8px 9px;overflow:hidden}
+  .operation-editor .source-preview-frame {position:absolute;top:0;left:50%;transform-origin:top center;margin:0;box-shadow:none}
+  @media(max-width:899px) {
+    .operation-editor .op-switch [value=split] {display:none}
+    .operation-editor header {gap:5px;padding:6px 8px}
+    .operation-editor h1 {font-size:16px}
+    .operation-editor #notice {margin:5px 8px;font-size:12px}
+    body.operation-editor main {padding:0 6px 6px}
+    .operation-editor button {font-size:12px;padding:6px 8px}
+  }
+  @media(max-width:520px) {
+    .operation-editor h1 {width:100%}
+    .operation-editor .preview-note span {display:none}
+    .operation-editor .preview-note {justify-content:center}
+  }
+}
+.operation-editor .op-datetime {display:flex;align-items:center;margin-top:5px;border:1px solid #c8d6da;border-radius:6px;overflow:hidden;background:white}
+.operation-editor .op-datetime:focus-within {outline:3px solid #ddf4ea;border-color:#238560}
+.operation-editor .op-datetime input {min-width:0;margin:0;border:0;border-radius:0;font-variant-numeric:tabular-nums}
+.operation-editor .op-datetime input:focus {outline:none;background:#f3faf7}
+.operation-editor .op-datetime input:is([type=date],[type=time]) {position:relative;flex:0 0 32px;width:32px;height:36px;padding:0;cursor:pointer;border-left:1px solid #e4edeb}
+.operation-editor .op-datetime input::-webkit-datetime-edit {display:none}
+.operation-editor .op-datetime input::-webkit-calendar-picker-indicator {position:absolute;inset:0;margin:0;width:16px;height:16px;padding:10px 8px;cursor:pointer;opacity:.72}
+.operation-editor .op-datetime input:disabled {opacity:.45}
+.operation-editor .op-datetime input:is([type=date],[type=time]):hover {background:#e8f5ef}
+.operation-editor .op-datetime + small {display:block;color:#a13928;font-size:12px}
+.operation-editor .op-datetime:focus-within + small {display:none}
+@container (max-width:435px) {
+  .operation-editor #fields label:is([for=operationStart],[for=operationEnd]) {grid-column:1/-1}
+}

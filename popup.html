@@ -529,7 +529,7 @@
 </head>
 <body>
     <header class="app-header">
-        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">6.2.42</small></h3>
+        <h3>FillBARS Card <small style="font-size:11px;color:#267c51">6.2.68</small> <small id="edition">Отделение</small></h3>
         <div class="header-actions">
             <button id="cecCheck" class="header-settings header-cec" type="button" title="Проверить сроки КЭК в списке пациентов">КЭК</button>
             <button id="openClinicalTools" class="header-settings header-clinical" type="button" title="Шкалы, формулы и классификации" aria-label="Шкалы, формулы и классификации">f</button>
@@ -651,7 +651,7 @@
     <div id="status" class="status"></div>
     <div class="footer">Все данные обрабатываются локально внутри расширения</div>
     <div class="author">🧠 Идея и разработка: <strong>MorozovRV</strong> и <strong>Bitucckyi VA</strong></div>
-    <div class="version">Версия 6.2.42 | Для медицинских информационных систем</div>
+    <div class="version">Версия 6.2.68 | Для медицинских информационных систем</div>
 
     <div id="settingsPanel" class="panel hidden">
         <div class="panel-header">
@@ -668,7 +668,7 @@
             <!-- native-temperature:start -->
             <label class="research-row">
                 <input id="temperatureOverlayEnabled" type="checkbox" disabled>
-                <span>Показывать температуру в списках и истории болезни БАРСа</span>
+                <span>Показывать температуру в списках и истории болезни БАРСа. Включает кнопки «График T» и «ЛР» в списке лечащего врача</span>
             </label>
             <p id="temperatureOverlayStatus" class="hint" role="status">Откройте список пациентов в БАРС.</p>
             <!-- native-temperature:end -->
@@ -684,9 +684,15 @@
             <p id="historyMetricsStatus" class="hint" role="status">Откройте список пациентов или историю болезни в БАРС.</p>
             <label class="research-row">
                 <input id="semdEnabled" type="checkbox" disabled>
-                <span>СЭМД в дневнике врача — «Подписать» и открытие за день по вкладкам</span>
+                <span>СЭМД в дневнике врача — подпись одного протокола или выбранных за день</span>
             </label>
             <p id="semdStatus" class="hint" role="status">Откройте дневник врача в БАРС.</p>
+            <div id="semdCertSettings" hidden>
+                <strong>Сертификат для быстрой подписи</strong>
+                <p id="semdCertInfo" class="hint" role="status"></p>
+                <select id="semdCertList" aria-label="Сертификат КриптоПро" style="width:100%" hidden></select>
+                <button id="semdCertSave" type="button" hidden>Включить до закрытия вкладки</button>
+            </div>
             <label class="research-row">
                 <input id="labRepeatEnabled" type="checkbox" disabled>
                 <span>Напоминать о контрольных анализах крови (клинический и биохимический)</span>
