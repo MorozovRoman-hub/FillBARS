@@ -1,14 +1,66 @@
 const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {JSDOM}=require('jsdom');
 const root=path.resolve(__dirname,'..');
-require('../office-export');require('../medical-templates');require('../histology-template');require('../commission-templates');require('../skt-template');require('../consent-templates');require('../extra-templates');require('../followup-templates');require('../medical-print-layouts');require('../operation-catalog');
+require('../office-export');require('../medical-templates');require('../histology-template');require('../commission-templates');require('../skt-template');require('../consent-templates');require('../extra-templates');require('../followup-templates');require('../medical-print-layouts');require('../operation-catalog');require('../oncology-templates');require('../oncology-print-layouts');
 const forms=require('../medical-forms');
 const templates=globalThis.__FillBARSMedicalTemplates__;
 const synthetic={fullName:'Тестов Тест Тестович',surname:'Тестов',firstName:'Тест',patronymic:'Тестович',birthDate:'02.03.1980',documentDate:'24.09.2026',medicalOrganization:'ТЕСТОВАЯ МЕДИЦИНСКАЯ ОРГАНИЗАЦИЯ',registeredAddress:'Тестовый город, улица Примерная, дом 1',passport:'ТЕСТОВЫЙ ДОКУМЕНТ',doctorName:'Тестов Т.Т.',department:'Тестовое отделение',diagnosis:'Тестовый текст для проверки оформления',icdCode:'TEST',policyNumber:'0000000000000000',snils:'000-000-000 00',destination:'Тестовое учреждение'};
 function unzipStored(bytes){const b=Buffer.from(bytes), result={};let at=0;while(b.readUInt32LE(at)===0x04034b50){const size=b.readUInt32LE(at+18),n=b.readUInt16LE(at+26),extra=b.readUInt16LE(at+28);const name=b.subarray(at+30,at+30+n).toString();const start=at+30+n+extra;result[name]=b.subarray(start,start+size);at=start+size;}return result;}
-test('twenty genuine Office packages export, preserve untouched parts and escape XML',()=>{
+
+test('oncology discharge and advanced cancer forms load from the menu with editable, patient-free clinical fields',async()=>{
+ const html=fs.readFileSync(path.join(root,'medical-forms.html'),'utf8');
+ const popup=fs.readFileSync(path.join(root,'popup.html'),'utf8');
+ for(const kind of ['oncologyDischarge','advancedOncology']){
+  assert(popup.includes(`value="${kind}"`));
+  assert(fs.readFileSync(path.join(root,'popup.js'),'utf8').includes(`'${kind}'`));
+  const key=`fillbars-medical-${kind}-test`;
+  const dom=new JSDOM(html,{url:`https://extension.test/medical-forms.html?template=${kind}&payload=${key}`,runScripts:'outside-only'});
+  const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
+  const transfer = require('./document-session')(w,key,{generatedAt:new Date().toISOString(),patient:{...synthetic,tnm:'DO NOT INFER',lateDiagnosisReasons:'DO NOT INFER'}});
+  for(const script of w.document.querySelectorAll('script[src]'))w.eval(fs.readFileSync(path.join(root,script.getAttribute('src')),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
+  assert.equal(w.localStorage.getItem(key),null);
+  assert.equal(w.document.getElementById(kind==='advancedOncology'?'surname':'fullName').value,kind==='advancedOncology'?'Тестов':synthetic.fullName);
+  assert.equal(w.document.getElementById('tnm').value,'');
+  const field=kind==='advancedOncology'?'clinicalReview':'recommendations';
+  const input=w.document.getElementById(field);assert.equal(input.tagName,'TEXTAREA');
+  input.value='Первая строка < &\nВторая строка';input.dispatchEvent(new w.Event('input'));
+  const frame=w.document.querySelector('iframe.source-preview-frame');assert(frame);
+  assert(frame.srcdoc.includes('Первая строка &lt; &amp;\nВторая строка'));
+  for(const entry of templates[kind].entries.filter(e=>e.name.endsWith('.xml'))){
+   const xml=Buffer.from(entry.data,'base64').toString();
+   assert(!/Козлов|Агафонкина|Клацкина|Анатольевич|1958|23а/.test(xml));
+  }
+  const xml=unzipStored(forms.createFile(templates[kind],{...synthetic,[field]:input.value}))['word/document.xml'].toString();
+  assert(xml.includes('Первая строка &lt; &amp;</w:t><w:br/>'));
+  assert(!xml.includes('{{'));dom.window.close();
+ }
+});
+test('discharge checkboxes are editable inputs and checked values survive preview and Word export',()=>{
+ const html=fs.readFileSync(path.join(root,'medical-forms.html'),'utf8');
+ const dom=new JSDOM(html,{url:'https://extension.test/medical-forms.html?template=oncologyDischarge',runScripts:'outside-only'});
+ const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
+ for(const script of w.document.querySelectorAll('script[src]'))w.eval(fs.readFileSync(path.join(root,script.getAttribute('src')),'utf8'));
+ const t=templates.oncologyDischarge;
+ assert.equal(Object.keys(t.fieldSections).length,15);
+ assert(Object.keys(t.checkboxes).length>90);
+ const checked={};
+ for(const field of Object.keys(t.checkboxes)){
+  const input=w.document.getElementById(field);assert.equal(input.type,'checkbox');assert(!input.checked);
+  input.checked=true;input.dispatchEvent(new w.Event('input'));checked[field]='☑';
+  assert(w.document.querySelector('iframe').srcdoc.includes('☑'));
+  input.checked=false;input.dispatchEvent(new w.Event('input'));
+ }
+ const xml=unzipStored(forms.createFile(t,checked))['word/document.xml'].toString();
+ assert.equal((xml.match(/☑/g)||[]).length,Object.keys(t.checkboxes).length);
+ assert(!xml.includes('┌'));assert(!xml.includes('└'));assert(!xml.includes('{{'));
+ dom.window.close();
+});
+
+test('twenty-two genuine Office packages export, preserve untouched parts and escape XML',()=>{
  const out=path.join(root,'tests/artifacts/medical');fs.mkdirSync(out,{recursive:true});
- assert.equal(Object.keys(templates).length,20);
+ assert.equal(Object.keys(templates).length,22);
  for(const [kind,t]of Object.entries(templates)){
   const values={...synthetic};for(const key of Object.keys(t.checkboxes||{}))values[key]='□';
   const bytes=forms.createFile(t,values), parts=unzipStored(bytes);
@@ -35,18 +87,28 @@ test('consent packages fill only demographics and keep declaration and signature
   assert(!template.fields.includes('signature'));
  }
 });
-test('operation consent uses source-derived Word layout for preview and print',()=>{
+test('operation consent uses source-derived Word layout for preview and print',async()=>{
  const html=fs.readFileSync(path.join(root,'medical-forms.html'),'utf8');
  const dom=new JSDOM(html,{url:'https://extension.test/medical-forms.html?template=operationConsent&payload=fillbars-medical-operation-test',runScripts:'outside-only'});
  const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
- w.localStorage.setItem('fillbars-medical-operation-test',JSON.stringify({generatedAt:new Date().toISOString(),patient:{...synthetic,birthDate:'1980-03-02'}}));
+ const transfer = require('./document-session')(w,'fillbars-medical-operation-test',{generatedAt:new Date().toISOString(),patient:{...synthetic,birthDate:'1980-03-02'}});
  for(const f of ['office-export.js','medical-templates.js','skt-template.js','consent-templates.js','extra-templates.js','followup-templates.js','medical-print-layouts.js','operation-catalog.js','medical-forms.js'])w.eval(fs.readFileSync(path.join(root,f),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
  const frame=w.document.querySelector('iframe.source-preview-frame');
  assert(frame);assert.equal(w.__FillBARSMedicalPrintLayouts__.operationConsent.pages,2);
  assert(frame.srcdoc.includes(synthetic.fullName));
  assert(frame.srcdoc.includes('1980'));
  assert(!frame.srcdoc.includes('{{fullName}}'));
  assert.equal(w.document.querySelectorAll('.source-print-page').length,0);
+ const additional=w.document.getElementById('additionalInformation');
+ assert.equal(additional.tagName,'TEXTAREA');assert.equal(additional.value,'');
+ assert.match(additional.parentElement.textContent,/Дополнительная информация/);
+ additional.value='Первая строка < &\nВторая строка';additional.dispatchEvent(new w.Event('input'));
+ assert(frame.srcdoc.includes('Первая строка &lt; &amp;\nВторая строка'));
+ const xml=unzipStored(forms.createFile(templates.operationConsent,{...synthetic,additionalInformation:additional.value}))['word/document.xml'].toString();
+ assert(xml.includes('Первая строка &lt; &amp;</w:t><w:br/>'));
+ assert(xml.includes('Вторая строка'));assert(!xml.includes('{{additionalInformation}}'));
  dom.window.close();
 });
 test('new medical forms preserve source pages, scrub example data, and leave clinical judgments manual',()=>{
@@ -100,7 +162,7 @@ async function readPatient({wrong=false,equal=true,blood=false,discharge='25.09.
  dom.window.document.querySelector('.hosp_history_new').form={page:{getVar:n=>vars[n],getCaption:n=>captions[n]||''}};
  dom.window.document.querySelector('.persmedcard_edit').form={page:{getVar:n=>n==='AGENT'?(wrong?'OTHER':'A'):''}};
  let closed=0;
- const context={document:dom.window.document,window:dom.window,console,setTimeout,clearTimeout};
+ const context={document:dom.window.document,window:dom.window,location:dom.window.location,console,setTimeout,clearTimeout};
  if(blood){context.openWindow=(options)=>{const page={setVar:(n,v)=>assert.equal(v,vars[n]),getVar:n=>({BLOODGROUPE:'A(II)',RHESUS:0}[n]),getCaption:()=>'',executeServerAction:(n,ok)=>ok()};queueMicrotask(()=>options.onshow.call({page}));return page;};context.closeWindow=()=>closed++;}
  const result=await vm.runInNewContext(popupFunction('readPatientDataFromBarsPage')+';readPatientDataFromBarsPage()',context);
  dom.window.close();return {result,closed};
@@ -123,12 +185,14 @@ test('military treatment period comes from actual history dates, never planned d
  ({result}=await readPatient({discharge:'31.02.2026'}));assert.equal(result.endDate,'');
 });
 
-test('editor consumes transient payload, fills fields and renders hostile text as text',()=>{
+test('editor consumes transient payload, fills fields and renders hostile text as text',async()=>{
  const html=fs.readFileSync(path.join(root,'medical-forms.html'),'utf8');
  const dom=new JSDOM(html,{url:'https://extension.test/medical-forms.html?template=commission&payload=fillbars-medical-test',runScripts:'outside-only'});
  const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
- w.localStorage.setItem('fillbars-medical-test',JSON.stringify({generatedAt:new Date().toISOString(),patient:{...synthetic,fullName:'<img src=x onerror=alert(1)>',passportNumber:'TEST-ONLY'}}));
+ const transfer = require('./document-session')(w,'fillbars-medical-test',{generatedAt:new Date().toISOString(),patient:{...synthetic,fullName:'<img src=x onerror=alert(1)>',passportNumber:'TEST-ONLY'}});
  for(const f of ['office-export.js','medical-templates.js','skt-template.js','medical-forms.js'])w.eval(fs.readFileSync(path.join(root,f),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
  assert.equal(w.document.getElementById('passport').value,'TEST-ONLY');
  assert.equal(w.localStorage.getItem('fillbars-medical-test'),null);
  assert.equal(w.document.querySelectorAll('#preview img').length,0);
@@ -136,12 +200,14 @@ test('editor consumes transient payload, fills fields and renders hostile text a
  assert(w.document.getElementById('preview').textContent.includes('Тестов'));dom.window.close();
 });
 
-test('military editor preloads treatment period and keeps both dates editable',()=>{
+test('military editor preloads treatment period and keeps both dates editable',async()=>{
  const html=fs.readFileSync(path.join(root,'medical-forms.html'),'utf8');
  const dom=new JSDOM(html,{url:'https://extension.test/medical-forms.html?template=military&payload=fillbars-medical-military-test',runScripts:'outside-only'});
  const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
- w.localStorage.setItem('fillbars-medical-military-test',JSON.stringify({generatedAt:new Date().toISOString(),patient:{...synthetic,startDate:'2026-09-01',endDate:'2026-09-25'}}));
+ const transfer = require('./document-session')(w,'fillbars-medical-military-test',{generatedAt:new Date().toISOString(),patient:{...synthetic,startDate:'2026-09-01',endDate:'2026-09-25'}});
  for(const f of ['office-export.js','medical-templates.js','skt-template.js','medical-forms.js'])w.eval(fs.readFileSync(path.join(root,f),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
  assert.equal(w.document.getElementById('startDate').value,'01.09.2026');
  assert.equal(w.document.getElementById('endDate').value,'25.09.2026');
  assert(w.document.getElementById('preview').textContent.includes('01.09.2026'));
@@ -152,12 +218,14 @@ test('military editor preloads treatment period and keeps both dates editable',(
  dom.window.close();
 });
 
-test('CT referral editor preloads identity and keeps study decision editable',()=>{
+test('CT referral editor preloads identity and keeps study decision editable',async()=>{
  const html=fs.readFileSync(path.join(root,'medical-forms.html'),'utf8');
  const dom=new JSDOM(html,{url:'https://extension.test/medical-forms.html?template=skt&payload=fillbars-medical-skt-test',runScripts:'outside-only'});
  const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
- w.localStorage.setItem('fillbars-medical-skt-test',JSON.stringify({generatedAt:new Date().toISOString(),patient:{...synthetic,historyNumber:'123/456'}}));
+ const transfer = require('./document-session')(w,'fillbars-medical-skt-test',{generatedAt:new Date().toISOString(),patient:{...synthetic,historyNumber:'123/456'}});
  for(const f of ['office-export.js','medical-templates.js','skt-template.js','medical-forms.js'])w.eval(fs.readFileSync(path.join(root,f),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
  assert.equal(w.document.getElementById('fullName').value,synthetic.fullName);
  assert.equal(w.document.getElementById('historyNumber').value,'123/456');
  assert.equal(w.document.getElementById('studyType').value,'');
@@ -170,8 +238,10 @@ test('oncology sections use dropdowns and put selected checkmarks into Word',asy
  const html=fs.readFileSync(path.join(root,'medical-forms.html'),'utf8');
  const dom=new JSDOM(html,{url:'https://extension.test/medical-forms.html?template=oncology&payload=fillbars-medical-oncology-test',runScripts:'outside-only'});
  const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;w.Blob=Blob;
- w.localStorage.setItem('fillbars-medical-oncology-test',JSON.stringify({generatedAt:new Date().toISOString(),patient:{...synthetic}}));
+ const transfer = require('./document-session')(w,'fillbars-medical-oncology-test',{generatedAt:new Date().toISOString(),patient:{...synthetic}});
  for(const f of ['office-export.js','medical-templates.js','skt-template.js','medical-forms.js'])w.eval(fs.readFileSync(path.join(root,f),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
  assert.equal(w.document.querySelectorAll('.choice-section').length,6);
  assert.equal(w.document.querySelectorAll('.choice-section select').length,6);
  assert.equal(w.document.querySelectorAll('#fields input[type="checkbox"]').length,0);
@@ -206,7 +276,7 @@ test('endoscopy consents use current article 20 and injected values are bold in 
  assert.match(oncology,/<w:b\s*\/>[\s\S]{0,80}Тестов/);
 });
 
-test('operation examples are editable drafts without source staff or case numbers',()=>{
+test('operation examples are editable drafts without source staff or case numbers',async()=>{
  const catalog=globalThis.__FillBARSOperationCatalog__;
  assert(catalog.length>=10);
  for(const item of catalog){
@@ -215,8 +285,10 @@ test('operation examples are editable drafts without source staff or case number
  }
  const dom=new JSDOM(fs.readFileSync(path.join(root,'medical-forms.html'),'utf8'),{url:'https://extension.test/medical-forms.html?template=operationProtocol&payload=fillbars-medical-protocol-test',runScripts:'outside-only'});
  const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
- w.localStorage.setItem('fillbars-medical-protocol-test',JSON.stringify({generatedAt:new Date().toISOString(),patient:{...synthetic,historyNumber:'TEST-123'}}));
+ const transfer = require('./document-session')(w,'fillbars-medical-protocol-test',{generatedAt:new Date().toISOString(),patient:{...synthetic,historyNumber:'TEST-123'}});
  for(const f of ['office-export.js','medical-templates.js','skt-template.js','consent-templates.js','extra-templates.js','operation-catalog.js','medical-forms.js'])w.eval(fs.readFileSync(path.join(root,f),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
  const select=w.document.getElementById('operationDraft');assert(select.options.length>=11);
  select.value='0';select.dispatchEvent(new w.Event('change'));
  assert.equal(w.document.getElementById('operationName').value,catalog[0].name);
@@ -225,19 +297,38 @@ test('operation examples are editable drafts without source staff or case number
  assert.equal(w.document.getElementById('swabCount').value,'Посчитаны, счёт сходится.');
  assert.match(w.document.getElementById('notice').textContent,/с фактическим подсчётом/);
  const additions=JSON.parse(fs.readFileSync(path.join(root,'scripts/operation-drafts.json'),'utf8'));
- assert.equal(additions.length,6);
+ assert.equal(additions.length,7);
  for(const item of additions){
   const index=catalog.findIndex(entry=>entry.name===item.name);
   assert(index>=0,'Missing operation: '+item.name);
   select.value=String(index);select.dispatchEvent(new w.Event('change'));
   assert.equal(w.document.getElementById('operationName').value,item.name);
   assert.equal(w.document.getElementById('operationDescription').value,item.text);
+  assert.equal(w.document.getElementById('diagnosis').value,synthetic.diagnosis);
+  const draftFields={};
+  for(const [field,value] of Object.entries(item.defaults||{})){
+   const expected=field==='diagnosis'?synthetic.diagnosis:value;
+   assert.equal(w.document.getElementById(field).value,expected);
+   draftFields[field]=expected;
+  }
   assert(w.document.querySelector('#preview').textContent.includes(item.name));
-  const xml=unzipStored(forms.createFile(templates.operationProtocol,{...synthetic,operationName:item.name,operationDescription:item.text}))['word/document.xml'].toString();
+  const xml=unzipStored(forms.createFile(templates.operationProtocol,{...synthetic,...draftFields,operationName:item.name,operationDescription:item.text}))['word/document.xml'].toString();
   assert(xml.includes(item.name));
   for(const paragraph of item.text.split('\n'))assert(xml.includes(paragraph));
+  for(const value of Object.values(draftFields))assert(xml.includes(value));
   assert(item.text.includes('[указать')||item.text.includes('[описать'));
  }
+ const tappIndex=catalog.findIndex(item=>item.name.endsWith('(TAPP)'));
+ const diagnosis=w.document.getElementById('diagnosis');
+ diagnosis.value='';diagnosis.dispatchEvent(new w.Event('input'));
+ select.value=String(tappIndex);select.dispatchEvent(new w.Event('change'));
+ assert.equal(diagnosis.value,catalog[tappIndex].defaults.diagnosis);
+ const bloodLoss=w.document.getElementById('bloodLoss');
+ bloodLoss.value='20';bloodLoss.dispatchEvent(new w.Event('input'));
+ select.value='0';select.dispatchEvent(new w.Event('change'));
+ assert.equal(diagnosis.value,'');
+ assert.equal(w.document.getElementById('postopDiagnosis').value,'');
+ assert.equal(bloodLoss.value,'20');
  dom.window.close();
 });
 test('operation material count remains editable in the Word export',()=>{

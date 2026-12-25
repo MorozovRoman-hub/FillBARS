@@ -45,7 +45,7 @@ body {
     font: 13px Arial, sans-serif;
 }
 
-.hidden, .print-select-value { display: none; }
+.hidden, .print-select-value, .released-component-print { display: none; }
 
 .request-sheet {
     width: 210mm;
@@ -129,6 +129,17 @@ input:focus, select:focus, textarea:focus {
 .lab-line input { text-align: center; }
 .medium-line { align-items: end; margin-top: 4mm; }
 .medium-name { flex: 1; margin: 0; }
+.request-component { break-inside: avoid; }
+.component-actions { margin: 2mm 0; }
+.component-actions button {
+    padding: 5px 9px;
+    border: 1px solid #71869a;
+    border-radius: 4px;
+    background: #f3f8ff;
+    color: #162330;
+    cursor: pointer;
+    font: 13px Arial, sans-serif;
+}
 .quantity-field { width: 42mm; }
 .blood-line { width: 70%; margin-top: 2mm; }
 .blood-line .select-line { flex: 1; }
@@ -209,7 +220,7 @@ input:focus, select:focus, textarea:focus {
 
 @media print {
     body { background: #fff; }
-    .request-actions, .payload-warning { display: none !important; }
+    .request-actions, .payload-warning, .component-actions { display: none !important; }
     .request-sheet {
         width: auto;
         min-height: 0;
@@ -229,12 +240,15 @@ input:focus, select:focus, textarea:focus {
         overflow: hidden;
         resize: none;
     }
-    #indication, #componentName { display: none; }
-    #indicationPrintValue, #componentPrintValue {
+    .request-component select { display: none; }
+    .request-component .print-select-value {
         display: block;
         min-height: 6mm;
         padding: .5mm;
         border-bottom: .7px solid #000;
         font-weight: 700;
     }
+    .release-table tr { break-inside: avoid; }
+    .release-table td:first-child input { display: none; }
+    .released-component-print { display: block; overflow-wrap: anywhere; font-weight: 700; }
 }

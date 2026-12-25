@@ -31,13 +31,15 @@ test('CEC has one portrait sheet with representation above a single conclusion',
  preview.window.close();dom.window.close();
 });
 
-test('commission editors preload demographics and require manual findings, decisions and signatures',()=>{
+test('commission editors preload demographics and require manual findings, decisions and signatures',async()=>{
  const root=path.resolve(__dirname,'..');
  for(const kind of ['palliative','cec']){
   const dom=new JSDOM(fs.readFileSync(path.join(root,'medical-forms.html'),'utf8'),{url:'https://extension.test/medical-forms.html?template='+kind+'&payload=fillbars-medical-commission-test',runScripts:'outside-only'});
   const w=dom.window;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
-  w.localStorage.setItem('fillbars-medical-commission-test',JSON.stringify({generatedAt:new Date().toISOString(),patient:{fullName:'Тестов Тест Тестович',birthDate:'1980-03-02',diagnosis:'Тестовый диагноз',commissionDecision:'Непроверенное решение',cecDecision:'Непроверенное решение',objectiveStatus:'Непроверенный осмотр'}}));
+  const transfer = require('./document-session')(w,'fillbars-medical-commission-test',{generatedAt:new Date().toISOString(),patient:{fullName:'Тестов Тест Тестович',birthDate:'1980-03-02',diagnosis:'Тестовый диагноз',commissionDecision:'Непроверенное решение',cecDecision:'Непроверенное решение',objectiveStatus:'Непроверенный осмотр'}});
   for(const file of ['office-export.js','medical-templates.js','medical-print-layouts.js','commission-templates.js','commission-print-layouts.js','medical-forms.js'])w.eval(fs.readFileSync(path.join(root,file),'utf8'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Object.keys(transfer), []);
   assert.equal(w.document.getElementById('fullName').value,'Тестов Тест Тестович');assert.equal(w.document.getElementById('birthDate').value,'02.03.1980');
   for(const field of templates[kind].manualFields)assert.equal(w.document.getElementById(field).value,'',kind+'/'+field);
   if(kind==='palliative')assert.equal(w.document.getElementById('commissionDecision').value,templates.palliative.fieldDefaults.commissionDecision);

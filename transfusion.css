@@ -211,7 +211,9 @@ h2 {
     height: 5mm;
 }
 
+.observation-reminder { background:#fff3ce; color:#604000; padding:6px; font:13px Arial,sans-serif; }
 @media print {
+    .observation-reminder { display:none; }
     body {
         background: #fff;
     }
@@ -252,3 +254,28 @@ h2 {
         line-height: 1.05;
     }
 }
+
+#readLabels, #labelReview button[type=submit] { background:#08766d; color:white; }
+#labelDrafts { padding:6px; border-radius:4px; max-width:100%; }
+#labelReview { width:min(1150px,96vw); max-height:94vh; padding:20px; border:0; border-radius:12px; color:#162330; font:15px/1.4 Arial,sans-serif; }
+#labelReview::backdrop { background:#142a3dbb; }
+#labelReview header { display:flex; align-items:center; justify-content:space-between; font-size:20px; }
+#labelReview button { font:600 14px Arial,sans-serif; padding:10px 14px; cursor:pointer; background:#e7edf3; border:none; border-radius:6px; }
+#labelReview button:disabled { opacity:.5; cursor:default; }
+#labelReview small { display:block; margin-top:10px; }
+.label-layout { display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:12px; }
+.label-preview { height:64vh; overflow:auto; background:#eef2f6; }
+#labelPhoto { width:100%; height:100%; object-fit:contain; cursor:zoom-in; }
+#labelPhoto.zoom { width:230%; height:auto; cursor:zoom-out; }
+#labelNotice { margin:0 0 12px; padding:10px; background:#fff3ce; color:#604000; }
+#labelFields { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+#labelFields label { min-width:0; font-size:13px; }
+#labelFields label:nth-last-child(-n+3) { grid-column:1/-1; }
+#labelFields input, #labelFields select { display:block; width:100%; height:32px; border:1px solid #8799a6; border-radius:4px; padding:4px; font:14px Arial,sans-serif; color:#162330; background:white; }
+#labelFields :invalid { border-color:#bb5800; background:#fff9ed; }
+#labelError { color:#b02720; margin:6px 0; }
+@media (max-width:850px) {
+    .label-layout { grid-template-columns:1fr; }
+    .label-preview { height:35vh; }
+}
+@media print { #labelReview, #labelReview::backdrop { display:none !important; } }

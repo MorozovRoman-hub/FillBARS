@@ -1,7 +1,10 @@
 {
   "manifest_version": 3,
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
   "name": "FillBARS Card — назначения и дневники",
-  "version": "5.2.43",
+  "version": "6.2.68",
   "description": "Назначения и дневники МИС БАРС: шаблоны, предпросмотр и последовательное заполнение.",
   "minimum_chrome_version": "109",
   "icons": {
@@ -10,8 +13,10 @@
   "permissions": [
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "background.js"
   },

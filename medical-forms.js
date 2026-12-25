@@ -1,6 +1,7 @@
-(function (scope) {
+(async function (scope) {
     'use strict';
     const titles = { palliative: 'Заключение ВК для паллиативной помощи', cec: 'КЭК — представление и заключение', histology: 'Гистология — направление 014/у и протокол 014-1/у', military: 'Выписка для военнослужащих', commission: 'Заключение врачебной комиссии', referral: 'Направление — форма 057/у-04', oncology: 'Извещение о впервые выявленном новообразовании', tmk: 'Заявка на телемедицинскую консультацию', skt: 'Направление на СКТ', operationConsent: 'Согласие на операцию', anesthesiaConsent: 'Согласие на анестезию', colonoscopyConsent:'Согласие на колоноскопию', bronchoscopyConsent:'Согласие на бронхоскопию', gastroscopyConsent:'Согласие на гастроскопию', thrombolysisConsent:'Согласие на тромболизис', operationProtocol:'Протокол операции', workInjury315:'Медицинское заключение 315-1/у', workInjury316:'Медицинское заключение 316-1/у', epidemicInvestigation:'Карта эпидемиологического расследования', centralCatheter:'Протокол катетеризации центральной вены' };
+    Object.assign(titles, {oncologyDischarge:'Выписка онкологического пациента — форма 027-1/у',advancedOncology:'Протокол запущенной формы ЗНО — форма 027-2/у'});
     const oncologyChoiceSections = [
         {id:'sex',title:'05. Пол',rows:[16]},
         {id:'residence',title:'08. Житель',rows:[21]},
@@ -58,9 +59,19 @@
     if (typeof module !== 'undefined') module.exports=api;
     if (!scope.document?.getElementById('fields')) return;
     const params = new URLSearchParams(location.search), key=params.get('payload');
+    const kind=params.get('template');
     let payload={};
-    try { if(key?.startsWith('fillbars-medical-')) {payload=JSON.parse(localStorage.getItem(key)||'{}');localStorage.removeItem(key);if(Date.now()-Date.parse(payload.generatedAt)>600000)payload={};} } catch (_) { /* Blank form remains available. */ }
-    const kind=params.get('template'), template=scope.__FillBARSMedicalTemplates__[kind];
+    const fromCECPanel = kind === 'cec' && /^fillbars-cec-print-[0-9a-f-]{36}$/.test(key || '');
+    try {
+        if (fromCECPanel) {
+            const saved = (await chrome.storage.session.get(key))[key];
+            await chrome.storage.session.remove(key);
+            if (saved && Date.now() - saved.generatedAt <= 600000) payload = saved;
+        } else if (key?.startsWith('fillbars-medical-')) {
+            payload = await scope.FillBARSDocuments.take(key, 'fillbars-medical-') || {};
+        }
+    } catch (_) { /* Blank form remains available. */ }
+    const template=scope.__FillBARSMedicalTemplates__[kind];
     if (!template) { document.getElementById('notice').textContent='Неизвестный шаблон.'; document.getElementById('download').disabled=true;return; }
     const patient=payload.patient||{}, now=new Date();
     const values={...patient, documentDate:dateText(patient.appointmentDate||`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`),birthDate:dateText(patient.birthDate),birthYear:String(patient.birthDate||'').match(/\b(?:19|20)\d{2}\b/)?.[0]||'',address:patient.registeredAddress||'',startDate:dateText(patient.startDate),endDate:dateText(patient.endDate),doctorContacts:[patient.doctorPhone,patient.doctorEmail].filter(Boolean).join(', ')};
@@ -80,6 +91,7 @@
     if(kind.endsWith('Consent')) document.getElementById('notice').textContent=consentNotice;
     if(kind==='palliative') document.getElementById('notice').textContent='В решение ВК подставлен стандартный текст о признании пациента нуждающимся в паллиативной медицинской помощи. Его можно отредактировать. Заполните осмотр, рекомендации и состав комиссии, проверьте бланк перед печатью и подписанием.';
     if(kind==='cec') document.getElementById('notice').textContent='КЭК на одном книжном листе А4: сверху представление, снизу заключение, по одному экземпляру. Решения о нетрудоспособности, МСЭ, прогнозе и цели направления заполняются вручную.';
+    if (fromCECPanel && !payload.patient) document.getElementById('notice').textContent = 'Данные пациента не загрузились. Откройте бланк из плашки КЭК заново или заполните поля вручную.';
     if(kind==='histology') document.getElementById('notice').textContent='В образце две страницы: направление 014/у и протокол 014-1/у. Проверьте сведения пациента и данные о материале. Протокол исследования заполняет лаборатория; даты забора, фиксация и заключение автоматически не определяются.';
     if(kind==='operationProtocol') document.getElementById('notice').textContent='Черновик протокола: описание операции необходимо сверить с фактически выполненным вмешательством, а предзаполненную запись о совпадении счёта инструментов и салфеток — с фактическим подсчётом до печати. Неподтверждённые сведения исправьте или удалите.';
     if(kind==='workInjury315'||kind==='workInjury316') document.getElementById('notice').textContent='Заключение по форме 315-1/у или 316-1/у: степень тяжести, окончательный диагноз и подпись не определяются автоматически. Проверьте данные и заполните их после медицинской оценки.';
@@ -102,10 +114,64 @@
         if(sourceLayout.landscape) printFrame.style.width='calc(297mm + 24px)';
         printFrame.setAttribute('sandbox','allow-same-origin allow-modals');
         printFrame.addEventListener('load',()=>{
+            if(kind==='operationProtocol') printFrame.style.height='1123px';
             try{printFrame.style.height=Math.max(1123,printFrame.contentDocument.documentElement.scrollHeight+8)+'px';}
             catch(_){printFrame.style.height=(sourceLayout.pages*1160)+'px';}
         });
         preview.append(printFrame);
+        if(kind==='operationProtocol') setupOperationView();
+    }
+    function setupOperationView(){
+        const body=document.body, panel=preview.parentElement;
+        const narrow=scope.matchMedia?.('(max-width: 899px)');
+        const note=panel.querySelector('.preview-note');
+        const hint=note.textContent;
+        note.replaceChildren();
+        document.getElementById('print').textContent='Печать';
+        document.getElementById('download').textContent='Скачать Word';
+        function switches(label,items,key,initial){
+            const group=document.createElement('div');
+            group.className='op-switch';
+            group.setAttribute('role','group');
+            group.setAttribute('aria-label',label);
+            function choose(value){
+                body.dataset[key]=value;
+                for(const button of group.children) button.setAttribute('aria-pressed',String(button.value===value));
+                fit();
+            }
+            for(const [value,title] of Object.entries(items)){
+                const button=document.createElement('button');
+                button.type='button';
+                button.textContent=title;
+                button.value=value;
+                button.onclick=()=>choose(value);
+                group.append(button);
+            }
+            choose(initial);
+            return {group,choose};
+        }
+        function fit(){
+            // Масштабируем только экранное представление, оставляя размеры Word-бланка для печати.
+            if(!printFrame.offsetWidth || !preview.clientWidth) return;
+            const width=(preview.clientWidth-2)/printFrame.offsetWidth;
+            const height=(panel.clientHeight-note.offsetHeight-20)/printFrame.offsetHeight;
+            const scale=Math.max(.01,Math.min(width,body.dataset.fit==='all'?height:1.35));
+            preview.style.height=Math.ceil(printFrame.offsetHeight*scale)+'px';
+            printFrame.style.transform='translateX(-50%) scale('+scale+')';
+        }
+        const view=switches('Вид редактора',{fields:'Поля',split:'Рядом',paper:'Протокол'},'view',narrow?.matches?'fields':'split');
+        document.getElementById('title').after(view.group);
+        narrow?.addEventListener('change',()=>{if(narrow.matches && body.dataset.view==='split') view.choose('fields');});
+        const caption=document.createElement('span');
+        caption.textContent='Предпросмотр';
+        caption.title=hint;
+        note.append(caption,switches('Масштаб',{width:'По ширине',all:'Целиком'},'fit','width').group);
+        printFrame.addEventListener('load',fit);
+        if(scope.ResizeObserver){
+            const observer=new ResizeObserver(fit);
+            observer.observe(panel);
+            observer.observe(preview);
+        }
     }
     if(sourceImage){
         document.body.classList.add('operation-print','central-catheter-print');
@@ -139,12 +205,123 @@
         else if(kind==='tmk') preview.innerHTML='<table>'+template.fields.map(field=>`<tr><td>${escape(labels[field]||field)}</td><td>${escape(values[field])}</td></tr>`).join('')+'</table>';
         else preview.innerHTML=template.preview.replace(/\{\{(\w+)\}\}/g,(_m,field)=>`<span class="value">${escape(values[field]||'________')}</span>`);
     };
+    if(kind==='oncologyDischarge'&&printFrame){
+        printFrame.addEventListener('load',()=>{
+            const doc=printFrame.contentDocument;if(!doc)return;
+            for(const node of doc.querySelectorAll('[data-fillbars-field]')){
+                const field=node.dataset.fillbarsField;
+                if(!Object.hasOwn(template.checkboxes||{},field))continue;
+                node.setAttribute('role','checkbox');node.setAttribute('tabindex','0');
+                node.setAttribute('aria-label',template.checkboxes[field]);
+                node.setAttribute('aria-checked',String(values[field]==='☑'));
+                node.style.cursor='pointer';
+                const toggle=()=>{const input=document.getElementById(field);if(!input)return;input.checked=!input.checked;input.dispatchEvent(new Event('input',{bubbles:true}));};
+                node.addEventListener('click',toggle);
+                node.addEventListener('keydown',event=>{if(event.key===' '||event.key==='Enter'){event.preventDefault();toggle();}});
+            }
+        });
+    }
+    const operationTimes={};
+    function updateOperationDuration(){
+        const {operationStart:start,operationEnd:end}=operationTimes;
+        const minutes=(end-start)/60000;
+        let duration='';
+        if(Number.isFinite(end)){
+            const message=minutes<0?'Окончание раньше начала. Проверьте дату и время.':'';
+            document.getElementById('operationEnd').setCustomValidity(message);
+            document.getElementById('operationEndError').textContent=message;
+        }
+        if(minutes>=0){
+            const hours=Math.floor(minutes/60);
+            duration=(hours?hours+' ч ':'')+(minutes%60)+' мин';
+        }
+        values.operationDuration=duration;
+        document.getElementById('operationDuration').value=duration;
+    }
+    function operationDateTime(input,label){
+        const row=document.createElement('span');
+        row.className='op-datetime';
+        const date=document.createElement('input');
+        date.type='date';
+        date.min='2000-01-01';
+        date.max='2099-12-31';
+        date.setAttribute('aria-label',label.textContent+' — календарь');
+        date.title='Выбрать дату';
+        const time=document.createElement('input');
+        time.type='time';
+        time.setAttribute('aria-label',label.textContent+' — выбор времени');
+        time.disabled=true;
+        time.title='Сначала укажите дату';
+        input.placeholder='дд.мм.гг чч.мм';
+        input.inputMode='numeric';
+        input.title='День, месяц, год (две цифры), часы и минуты';
+        const error=document.createElement('small');
+        error.id=input.id+'Error';
+        input.setAttribute('aria-describedby',error.id);
+        function update(){
+            const parts=input.value.match(/^(\d\d)\.(\d\d)\.(\d\d)(?: (.*))?$/);
+            date.value=parts?'20'+parts[3]+'-'+parts[2]+'-'+parts[1]:'';
+            time.value=parts?.[4]?.replace('.',':')||'';
+            time.disabled=!date.value;
+            time.title=date.value?'Выбрать время':'Сначала укажите дату';
+            const message=!input.value?'':parts&&!date.value?'Проверьте дату':
+                !date.value?'Введите дату и время':!time.value?'Введите время от 00.00 до 23.59':'';
+            input.setCustomValidity(message);
+            error.textContent=message;
+            values[input.id]=message?'':input.value;
+            // Обе части заданы по часам на бланке, без пересчёта часового пояса браузера.
+            operationTimes[input.id]=date.valueAsNumber+time.valueAsNumber;
+            updateOperationDuration();
+            refresh();
+        }
+        input.addEventListener('input',()=>{
+            const raw=input.value;
+            let count=raw.slice(0,input.selectionStart).replace(/\D/g,'').length;
+            let digits=raw.replace(/\D/g,'');
+            if(/^\d{2}\.\d{2}\.20\d{2}\s\d{2}[:.]\d{2}$/.test(raw)){
+                digits=digits.slice(0,4)+digits.slice(6);
+                count=10;
+            }
+            const groups=digits.slice(0,10).match(/\d{1,2}/g)||[];
+            input.value=groups.map((g,i)=>['','.','.',' ','.'][i]+g).join('');
+            const pos=count+Math.max(0,Math.floor((count-1)/2));
+            input.setSelectionRange(pos,pos);
+            update();
+        });
+        input.addEventListener('keydown',event=>{
+            if(input.selectionStart!==input.selectionEnd) return;
+            const pos=input.selectionStart;
+            if(event.key==='Backspace' && /[. ]/.test(input.value[pos-1])) input.setSelectionRange(pos-2,pos);
+            if(event.key==='Delete' && /[. ]/.test(input.value[pos])) input.setSelectionRange(pos,pos+2);
+        });
+        date.addEventListener('change',()=>{
+            const [year,month,day]=date.value.split('-');
+            input.value=year?day+'.'+month+'.'+year.slice(2)+' '+(input.value.split(' ')[1]||''):'';
+            update();
+            input.focus();
+            input.setSelectionRange(9,input.value.length);
+        });
+        time.addEventListener('change',()=>{
+            input.value=input.value.slice(0,8)+' '+time.value.replace(':','.');
+            update();
+        });
+        row.append(input,date,time);
+        label.append(row,error);
+    }
     const choiceSectionByField=new Map();
     if(kind==='oncology') for(const section of oncologyChoiceSections){
         section.fields=Object.keys(template.checkboxes||{}).filter(field=>section.rows.some(row=>field.startsWith(`check${row}x`)));
         for(const field of section.fields) choiceSectionByField.set(field,section);
     }
     for(const field of template.fields){
+        if(kind==='operationProtocol'){
+            const title=({protocolNumber:'Реквизиты и пациент',operationStart:'Операция',diagnosis:'Диагноз и риск',operationPlan:'Ход операции',instrumentCount:'Контроль и результат',doctorName:'Операционная бригада'})[field];
+            if(title){
+                const heading=document.createElement('h2');
+                heading.textContent=title;
+                container.append(heading);
+            }
+        }
         if(template.fieldSections?.[field]){
             const heading=document.createElement('h2');heading.className='field-section-title';heading.textContent=template.fieldSections[field];container.append(heading);
         }
@@ -155,7 +332,28 @@
             for(const [index,item] of [{name:'Выберите шаблон…'},...(scope.__FillBARSOperationCatalog__||[])].entries()){
                 const option=document.createElement('option');option.value=index?String(index-1):'';option.textContent=item.name;select.append(option);
             }
-            select.addEventListener('change',()=>{if(!select.value)return;const item=scope.__FillBARSOperationCatalog__?.[+select.value];if(!item)return;values.operationName=item.name;values.operationDescription=item.text;for(const key of ['operationName','operationDescription']){const input=document.getElementById(key);if(input)input.value=values[key];}refresh();});
+            const appliedDefaults = new Map();
+            select.addEventListener('change',()=>{
+                const item = select.value && scope.__FillBARSOperationCatalog__?.[+select.value];
+                if (!item) return;
+                const setField = (field, value) => {
+                    values[field] = value;
+                    const input = document.getElementById(field);
+                    if (input) input.value = value;
+                };
+                for (const [field, value] of appliedDefaults) {
+                    if (values[field] === value) setField(field, '');
+                }
+                appliedDefaults.clear();
+                for (const [field, value] of Object.entries(item.defaults || {})) {
+                    if (String(values[field] ?? '').trim()) continue;
+                    setField(field, value);
+                    appliedDefaults.set(field, value);
+                }
+                setField('operationName', item.name);
+                setField('operationDescription', item.text);
+                refresh();
+            });
             wrapper.append(heading,select);container.append(wrapper);
         }
         const section=choiceSectionByField.get(field);
@@ -199,10 +397,28 @@
         label.textContent=check ? template.checkboxes[field] : template.labels?.[field]||labels[field]||field;
         input.id=field;input.name=field;label.htmlFor=field;
         if(check){ input.type='checkbox';values[field]='□'; } else input.value=values[field]||'';
+        if(kind==='operationProtocol' && ['operationStart','operationEnd'].includes(field)){
+            operationDateTime(input,label);
+            container.append(label);
+            continue;
+        }
+        if(kind==='operationProtocol' && field==='operationDuration'){
+            input.readOnly=true;
+            input.placeholder='Рассчитается после ввода начала и окончания';
+        }
         input.addEventListener('input',()=>{values[field]=check?(input.checked?'☑':'□'):input.value;refresh();});
         label.append(input);container.append(label);
     }
+    function validOperationDates(){
+        if(kind!=='operationProtocol') return true;
+        const invalid=container.querySelector('.op-datetime input:invalid');
+        if(!invalid) return true;
+        if(document.body.dataset.view==='paper') document.querySelector('.op-switch [value=fields]').click();
+        invalid.reportValidity();
+        return false;
+    }
     document.getElementById('print').addEventListener('click',async()=>{
+        if(!validOperationDates()) return;
         if(sourceImage){
             await Promise.all([...preview.querySelectorAll('img')].map(img=>img.decode().catch(()=>undefined)));
             const clipped=[...printFields].filter(([_field,element])=>element.scrollWidth>element.clientWidth+1||element.scrollHeight>element.clientHeight+1).map(([field])=>labels[field]||field);
@@ -215,11 +431,22 @@
         window.print();
     });
     document.getElementById('download').addEventListener('click',()=>{
+        if(!validOperationDates()) return;
         try {
             const bytes=createFile(template,values);
             const mime=template.extension==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-            const url=URL.createObjectURL(new Blob([bytes],{type:mime})),link=document.createElement('a');
-            link.href=url;link.download=`FillBARS-${kind}-${new Date().toISOString().slice(0,10)}.${template.extension}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+            const operation=kind==='operationProtocol';
+            const url=URL.createObjectURL(new Blob([bytes],{type:operation?'application/octet-stream':mime}));
+            const link=document.createElement('a');
+            link.href=url;
+            link.download=`FillBARS-${kind}-${new Date().toISOString().slice(0,10)}.${template.extension}`;
+            if(operation){
+                // Если браузер игнорирует download, просмотрщик не должен заменить редактор.
+                link.target='_blank';
+                link.rel='noopener noreferrer';
+            }
+            try { link.click(); }
+            finally { setTimeout(()=>URL.revokeObjectURL(url),operation?30000:1000); }
         }catch(error){document.getElementById('notice').textContent='Не удалось создать файл: '+error.message;}
     });
     refresh();

@@ -4,7 +4,7 @@
 
 const CONFIG_FILE_NAME = 'fillbars-config.json';
 const DRUG_CATALOG_FILE_NAME = 'drug-catalog-zhvnlp-2025.json';
-const EXTENSION_VERSION = '5.2.43';
+const EXTENSION_VERSION = '6.2.68';
 let CONFIG_TEMPLATES = {};
 let CONFIG_ACTIVE_PROFILE_NAMES = [];
 let CONFIG_RESEARCH_CATALOG = {};
@@ -337,327 +337,6 @@ function writeJsonStorage(key, value) {
     localStorage.setItem(key, JSON.stringify(value));
 }
 
-function classifyExtensionError(errorMessage) {
-    const normalized = String(errorMessage || '').toLowerCase();
-    if (!normalized) {
-        return null;
-    }
-    if (normalized.includes('cannot access') || normalized.includes('не удается получить доступ')) {
-        return 'tab_access_denied';
-    }
-    if (normalized.includes('frame') && (normalized.includes('removed') || normalized.includes('not found'))) {
-        return 'frame_unavailable';
-    }
-    if (normalized.includes('message port closed') || normalized.includes('receiving end does not exist')) {
-        return 'extension_context_closed';
-    }
-    if (normalized.includes('cannot be scripted') || normalized.includes('chrome://')) {
-        return 'restricted_page';
-    }
-    return 'extension_api_error';
-}
-
-function sendDiagnosticWorkerMessage(action, payload = {}) {
-    if (!globalThis.chrome?.runtime?.sendMessage) {
-        return Promise.resolve(null);
-    }
-
-    return new Promise((resolve) => {
-        try {
-            chrome.runtime.sendMessage({
-                namespace: DIAGNOSTIC_MESSAGE_NAMESPACE,
-                action,
-                ...payload
-            }, (response) => {
-                // Reading lastError suppresses the expected warning when an old,
-                // not-yet-reloaded extension has no diagnostic worker.
-                const runtimeError = chrome.runtime.lastError;
-                resolve(runtimeError ? null : response || null);
-            });
-        } catch (error) {
-            resolve(null);
-        }
-    });
-}
-
-function sanitizeDiagnosticValue(value, key = '', seen = new WeakSet(), depth = 0) {
-    const blockedKeys = /^(error|location|title|url|href|patient|persmedcard|medicalcardnumber|fullname|birthdate|fio|text|innertext|textcontent|label)$/i;
-    if (blockedKeys.test(key)) {
-        return undefined;
-    }
-
-    if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
-        return value;
-    }
-
-    if (typeof value === 'string') {
-        return value
-            .replace(/(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>]+/gi, '[адрес удалён]')
-            .slice(0, 1600);
-    }
-
-    if (typeof value !== 'object') {
-        return String(value).slice(0, 500);
-    }
-
-    if (depth >= 7) {
-        return '[глубина ограничена]';
-    }
-    if (seen.has(value)) {
-        return '[циклическая ссылка]';
-    }
-    seen.add(value);
-
-    if (Array.isArray(value)) {
-        return value.slice(0, 100)
-            .map((entry) => sanitizeDiagnosticValue(entry, key, seen, depth + 1))
-            .filter((entry) => entry !== undefined);
-    }
-
-    return Object.fromEntries(
-        Object.entries(value)
-            .slice(0, 80)
-            .map(([entryKey, entryValue]) => [
-                entryKey,
-                sanitizeDiagnosticValue(entryValue, entryKey, seen, depth + 1)
-            ])
-            .filter(([, entryValue]) => entryValue !== undefined)
-    );
-}
-
-function getDiagnosticRuns() {
-    if (Array.isArray(diagnosticRunsSnapshot)) {
-        return diagnosticRunsSnapshot.slice();
-    }
-
-    const stored = readJsonStorage(DIAGNOSTIC_RUNS_STORAGE_KEY, []);
-    return Array.isArray(stored)
-        ? stored.filter((run) => run && typeof run === 'object')
-            .sort((left, right) => String(right.startedAt || '').localeCompare(String(left.startedAt || '')))
-        : [];
-}
-
-function upsertDiagnosticRun(run) {
-    let sanitizedRun;
-    try {
-        sanitizedRun = sanitizeDiagnosticValue(run);
-    } catch (error) {
-        console.warn('[FillBARS] Диагностическое событие пропущено: не удалось безопасно подготовить данные.', error);
-        return null;
-    }
-    if (!sanitizedRun?.id) {
-        return null;
-    }
-
-    const runs = getDiagnosticRuns().filter((entry) => entry.id !== sanitizedRun.id);
-    const nextRuns = [sanitizedRun, ...runs]
-        .sort((left, right) => String(right.startedAt || '').localeCompare(String(left.startedAt || '')))
-        .slice(0, MAX_DIAGNOSTIC_RUNS);
-    diagnosticRunsSnapshot = nextRuns;
-
-    try {
-        writeJsonStorage(DIAGNOSTIC_RUNS_STORAGE_KEY, nextRuns);
-    } catch (error) {
-        console.warn('[FillBARS] Не удалось сохранить полный диагностический журнал, сокращаю историю.', error);
-        try {
-            writeJsonStorage(DIAGNOSTIC_RUNS_STORAGE_KEY, nextRuns.slice(0, 3));
-        } catch (fallbackError) {
-            console.error('[FillBARS] Локальное хранилище диагностических логов недоступно.', fallbackError);
-        }
-    }
-
-    void sendDiagnosticWorkerMessage('upsert', { run: sanitizedRun });
-
-    return sanitizedRun;
-}
-
-function createDiagnosticRun(profileName, assignmentSettings) {
-    const startedAt = new Date().toISOString();
-    const run = {
-        schemaVersion: 1,
-        id: generateId('diagnostic'),
-        extensionVersion: EXTENSION_VERSION,
-        startedAt,
-        completedAt: null,
-        durationMs: null,
-        status: 'running',
-        profileName,
-        assignmentStage: assignmentSettings?.assignmentStage || ASSIGNMENT_STAGE_ANALYSES,
-        events: [{ time: startedAt, event: 'popup:run_started', details: {} }]
-    };
-    upsertDiagnosticRun(run);
-    return run;
-}
-
-function appendDiagnosticRunEvent(run, event, details = {}) {
-    if (!run) {
-        return;
-    }
-
-    try {
-        run.events = Array.isArray(run.events) ? run.events : [];
-        run.events.push({
-            time: new Date().toISOString(),
-            event,
-            details: sanitizeDiagnosticValue(details)
-        });
-        run.events = run.events.slice(-MAX_DIAGNOSTIC_EVENTS);
-        upsertDiagnosticRun(run);
-    } catch (error) {
-        console.warn('[FillBARS] Не удалось добавить диагностическое событие.', error);
-    }
-}
-
-function completeDiagnosticRun(run, status, summary = {}, pageEvents = []) {
-    if (!run) {
-        return;
-    }
-
-    try {
-        const completedAt = new Date().toISOString();
-        const safePageEvents = Array.isArray(pageEvents)
-            ? pageEvents.map((entry) => sanitizeDiagnosticValue(entry)).filter(Boolean)
-            : [];
-        run.events = [...(run.events || []), ...safePageEvents, {
-            time: completedAt,
-            event: 'popup:run_finished',
-            details: { status }
-        }]
-            .sort((left, right) => String(left.time || '').localeCompare(String(right.time || '')))
-            .slice(-MAX_DIAGNOSTIC_EVENTS);
-        run.status = status;
-        run.completedAt = completedAt;
-        run.durationMs = Math.max(0, Date.parse(completedAt) - Date.parse(run.startedAt));
-        run.summary = sanitizeDiagnosticValue(summary);
-        upsertDiagnosticRun(run);
-    } catch (error) {
-        console.warn('[FillBARS] Не удалось завершить диагностический журнал.', error);
-    }
-
-    if (!document.getElementById('diagnosticPanel')?.classList.contains('hidden')) {
-        renderDiagnosticPanel();
-    }
-}
-
-function getSelectedDiagnosticRun(runs = getDiagnosticRuns()) {
-    return runs.find((run) => run.id === selectedDiagnosticRunId) || runs[0] || null;
-}
-
-async function refreshDiagnosticRunsFromWorker() {
-    const response = await sendDiagnosticWorkerMessage('get_runs');
-    if (!response?.ok || !Array.isArray(response.runs)) {
-        return getDiagnosticRuns();
-    }
-
-    const runs = response.runs.slice(0, MAX_DIAGNOSTIC_RUNS);
-    diagnosticRunsSnapshot = runs;
-    try {
-        writeJsonStorage(DIAGNOSTIC_RUNS_STORAGE_KEY, runs);
-    } catch (error) {
-        console.warn('[FillBARS] Не удалось обновить локальную копию диагностических логов.', error);
-    }
-    return runs;
-}
-
-function renderDiagnosticPanelContents() {
-    const panel = document.getElementById('diagnosticPanel');
-    const summary = document.getElementById('diagnosticSummary');
-    const output = document.getElementById('diagnosticLog');
-    const selector = document.getElementById('diagnosticRunSelect');
-    if (!panel || !summary || !output || !selector) {
-        return;
-    }
-
-    const runs = getDiagnosticRuns();
-    const selected = getSelectedDiagnosticRun(runs);
-    selectedDiagnosticRunId = selected?.id || '';
-    selector.textContent = '';
-    for (const run of runs) {
-        const option = document.createElement('option');
-        option.value = run.id;
-        option.textContent = `${run.startedAt || 'без времени'} — ${run.status || 'unknown'} — ${run.profileName || 'без профиля'}`;
-        selector.appendChild(option);
-    }
-    selector.disabled = runs.length === 0;
-    selector.value = selectedDiagnosticRunId;
-    summary.textContent = selected
-        ? `Сохранено запусков: ${runs.length}. Выбран: ${selected.status}, ${selected.startedAt}.`
-        : 'Диагностических запусков пока нет.';
-    output.value = selected ? JSON.stringify(selected, null, 2) : '';
-    panel.classList.remove('hidden');
-}
-
-async function renderDiagnosticPanel() {
-    renderDiagnosticPanelContents();
-    await refreshDiagnosticRunsFromWorker();
-    renderDiagnosticPanelContents();
-}
-
-function closeDiagnosticPanel() {
-    document.getElementById('diagnosticPanel')?.classList.add('hidden');
-}
-
-async function copyLatestDiagnosticLog() {
-    await refreshDiagnosticRunsFromWorker();
-    renderDiagnosticPanelContents();
-    const selected = getSelectedDiagnosticRun();
-    const text = selected ? JSON.stringify(selected, null, 2) : '';
-    if (!text) {
-        setStatus('❌ Диагностический журнал пока пуст', '#f44336');
-        return;
-    }
-
-    try {
-        await navigator.clipboard.writeText(text);
-    } catch (error) {
-        const output = document.getElementById('diagnosticLog');
-        output?.focus();
-        output?.select();
-        if (!document.execCommand('copy')) {
-            throw error;
-        }
-    }
-    setStatus('✅ Выбранный диагностический запуск скопирован');
-}
-
-async function exportLatestDiagnosticLog() {
-    await refreshDiagnosticRunsFromWorker();
-    renderDiagnosticPanelContents();
-    const selected = getSelectedDiagnosticRun();
-    if (!selected) {
-        setStatus('❌ Диагностический журнал пока пуст', '#f44336');
-        return;
-    }
-
-    const blob = new Blob([JSON.stringify(selected, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    const timestamp = String(selected.startedAt || new Date().toISOString()).replace(/[:.]/g, '-');
-    link.href = url;
-    link.download = `fillbars-diagnostic-${timestamp}.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatus('✅ Диагностический JSON подготовлен');
-}
-
-async function clearDiagnosticRuns() {
-    if (!confirm('Удалить все локальные диагностические логи FillBARS?')) {
-        return;
-    }
-    await sendDiagnosticWorkerMessage('clear');
-    diagnosticRunsSnapshot = [];
-    try {
-        localStorage.removeItem(DIAGNOSTIC_RUNS_STORAGE_KEY);
-    } catch (error) {
-        console.warn('[FillBARS] Не удалось очистить резервную копию диагностических логов.', error);
-    }
-    selectedDiagnosticRunId = '';
-    renderDiagnosticPanelContents();
-    setStatus('✅ Диагностические логи удалены');
-}
-
 function getCustomProfiles() {
     return normalizeProfiles(readJsonStorage(PROFILE_STORAGE_KEY, {}));
 }
@@ -828,7 +507,6 @@ function updateAssignmentStageUi(settings = getAssignmentSettings()) {
     const label = document.getElementById('assignmentStageText');
     const targetCabinetInput = document.getElementById('targetCabinetInput');
     const markUrgentCheckbox = document.getElementById('markUrgentCheckbox');
-    const journalEnabledCheckbox = document.getElementById('journalEnabledCheckbox');
     const journalRetentionInput = document.getElementById('journalRetentionDays');
     const hint = document.getElementById('assignmentStageHint');
 
@@ -851,10 +529,6 @@ function updateAssignmentStageUi(settings = getAssignmentSettings()) {
 
     if (markUrgentCheckbox) {
         markUrgentCheckbox.checked = normalizedSettings.markUrgent;
-    }
-
-    if (journalEnabledCheckbox) {
-        journalEnabledCheckbox.checked = normalizedSettings.journalEnabled;
     }
 
     if (journalRetentionInput) {
@@ -1163,18 +837,6 @@ async function getJournalEntries() {
     return entries.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
 }
 
-async function addJournalEntry(entry) {
-    await withJournalStore('readwrite', (store) => {
-        store.put(entry);
-    });
-}
-
-async function deleteJournalEntry(id) {
-    await withJournalStore('readwrite', (store) => {
-        store.delete(id);
-    });
-}
-
 async function clearJournal() {
     await withJournalStore('readwrite', (store) => {
         store.clear();
@@ -1226,7 +888,7 @@ function getPatientPrintFields(patientData = {}) {
         doctorEmail: selectedDoctor?.email || '',
         bloodGroupAbo: normalizeBloodGroupAbo(patientData.bloodGroupAbo),
         bloodGroupRh: normalizeBloodGroupRh(patientData.bloodGroupRh),
-        appointmentDate: document.getElementById('appointmentDate')?.value || new Date().toISOString().slice(0, 10)
+        appointmentDate: document.getElementById('appointmentDate')?.value || FillBARSDocuments.localDate()
     };
 }
 
@@ -1584,27 +1246,15 @@ function buildAssignmentPayload(profileName, options = {}) {
 }
 
 function openPrintPayload(payload) {
-    const key = `${TEMP_PRINT_PAYLOAD_PREFIX}${generateId('print')}`;
-    localStorage.setItem(key, JSON.stringify(payload));
-    chrome.tabs.create({
-        url: chrome.runtime.getURL(`print.html?payload=${encodeURIComponent(key)}`)
-    });
+    return FillBARSDocuments.open(TEMP_PRINT_PAYLOAD_PREFIX, 'print.html?payload=', payload);
 }
 
 function openTransfusionPayload(payload) {
-    const key = `${TEMP_TRANSFUSION_PAYLOAD_PREFIX}${generateId('transfusion')}`;
-    localStorage.setItem(key, JSON.stringify(payload));
-    chrome.tabs.create({
-        url: chrome.runtime.getURL(`transfusion.html?payload=${encodeURIComponent(key)}`)
-    });
+    return FillBARSDocuments.open(TEMP_TRANSFUSION_PAYLOAD_PREFIX, 'transfusion.html?payload=', payload);
 }
 
 function openBloodRequestPayload(payload) {
-    const key = `${TEMP_BLOOD_REQUEST_PAYLOAD_PREFIX}${generateId('blood-request')}`;
-    localStorage.setItem(key, JSON.stringify(payload));
-    chrome.tabs.create({
-        url: chrome.runtime.getURL(`blood-request.html?payload=${encodeURIComponent(key)}`)
-    });
+    return FillBARSDocuments.open(TEMP_BLOOD_REQUEST_PAYLOAD_PREFIX, 'blood-request.html?payload=', payload);
 }
 
 async function openBloodRequest() {
@@ -1615,7 +1265,7 @@ async function openBloodRequest() {
     try {
         const patientData = await getPatientDataFromActiveBarsPage();
         const patient = getPatientPrintFields(patientData);
-        openBloodRequestPayload({
+        await openBloodRequestPayload({
             generatedAt: new Date().toISOString(),
             patient
         });
@@ -1644,9 +1294,13 @@ async function openTransfusionProtocol() {
     try {
         const patientData = await getPatientDataFromActiveBarsPage();
         const patient = getPatientPrintFields(patientData);
-        openTransfusionPayload({
+        await openTransfusionPayload({
             generatedAt: new Date().toISOString(),
-            patient
+            // department-journal:start
+            hospital: { origin:patientData.barsOrigin, admission:patientData.admissionId,
+                start:patient.startDate, history:patientData.historyNumber },
+            // department-journal:end
+            patient: { ...patient, medicalCardNumber: String(patientData.medicalCardNumber || '').trim() }
         });
 
         const missing = [
@@ -1687,7 +1341,7 @@ async function openPrintSheetForSelectedProfile() {
         }
 
         localStorage.setItem('lastSelectedProfile', profileName);
-        openPrintPayload(payload);
+        await openPrintPayload(payload);
 
         const missing = [
             patient.fullName ? '' : 'ФИО',
@@ -1705,119 +1359,366 @@ async function openPrintSheetForSelectedProfile() {
     }
 }
 
-async function saveSelectedProfileToJournal() {
-    const settings = getAssignmentSettings();
-    if (!settings.journalEnabled) {
-        setStatus('❌ Журнал отключён в настройках', '#f44336');
-        return;
-    }
+function initCECReminderControls() {
+    const check = document.getElementById('cecCheck');
+    const enable = document.getElementById('cecEnable');
+    const status = document.getElementById('cecStatus');
+    let site;
 
-    const profileName = getSelectedProfileName();
-    const payload = buildAssignmentPayload(profileName);
-    if (!payload) {
-        setStatus('❌ Выберите профиль назначений', '#f44336');
-        return;
-    }
+    check.addEventListener('click', async () => {
+        document.getElementById('cecPanel').hidden = false;
+        enable.hidden = true;
+        check.disabled = true;
+        status.textContent = 'Проверяем текущую страницу списка пациентов…';
+        try {
+            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+            if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) {
+                status.textContent = 'В текущем окне браузера нет активной вкладки сайта БАРС.';
+                return;
+            }
+            const url = new URL(tab.url);
+            const match = `${url.protocol}//${url.hostname}/*`;
+            const id = `cec-${Array.from(new TextEncoder().encode(match), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+            const frames = await chrome.scripting.executeScript({
+                target: { tabId: tab.id, allFrames: true },
+                func: () => !!document.querySelector(
+                    '.healing_emp [cmptype="Grid"][name="gridHealingDoctor"], '
+                    + '.pat_in_dep_healing_emp [cmptype="Grid"][name="GRID_HH"]'
+                )
+            });
+            const frameIds = frames.filter(({ result }) => result).map(({ frameId }) => frameId);
+            if (!frameIds.length) {
+                status.textContent = 'Список пациентов не распознан. Откройте «Лечащий врач (NEW)» в БАРС.';
+                return;
+            }
+            const target = { tabId: tab.id, frameIds };
+            await chrome.scripting.insertCSS({ target, files: ['cec-reminders.css'] });
+            await chrome.scripting.executeScript({ target, files: ['cec-reminders.js'] });
+            const results = await chrome.scripting.executeScript({
+                target, func: () => globalThis.FillBARSCECReminders?.scan() || []
+            });
+            const lists = results.flatMap(({ result }) => result || []);
+            if (lists.length !== 1) {
+                status.textContent = lists.length
+                    ? 'Оставьте открытым один список «Лечащий врач (NEW)».'
+                    : 'Откройте «Лечащий врач (NEW)» и выберите режим «Лечащий врач».';
+                return;
+            }
+            const { checked, unknown, soon, next, later, storageUnavailable } = lists[0];
+            if (storageUnavailable) {
+                status.textContent = 'Отметки КЭК недоступны. Обновите страницу БАРС и повторите проверку.';
+                return;
+            }
+            status.textContent = `Текущая страница · проверено ${checked} · через 2 дня: ${soon} · завтра: ${next} · сегодня/просрочено: ${later}.`
+                + (unknown ? ` Строк без данных для расчёта: ${unknown}.` : '')
+                + ' Сроки сверяйте по ЭЛН и решениям КЭК в карте.';
+            const granted = await chrome.permissions.contains({ origins: [match] });
+            const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
+            if (granted && registered.length) await chrome.storage.local.set({ [`fillbars-cec-auto:${match}`]: true });
+            site = { match, id };
+            enable.hidden = granted && registered.length > 0;
+        } catch {
+            status.textContent = 'Не удалось проверить список. Обновите вкладку БАРС и повторите проверку.';
+        } finally {
+            check.disabled = false;
+        }
+    });
 
-    const button = document.getElementById('saveJournalEntry');
-    button.disabled = true;
-    setStatus('⏳ Получаю номер медицинской карты из БАРС...', '#ff9800');
+    enable.addEventListener('click', async () => {
+        const { match, id } = site;
+        enable.disabled = true;
+        check.disabled = true;
+        try {
+            if (!await chrome.permissions.request({ origins: [match] })) {
+                status.textContent = 'Для автопроверки нужен доступ к сайту БАРС. Ручная проверка доступна через кнопку «КЭК».';
+                return;
+            }
+            if (!(await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length) {
+                await chrome.scripting.registerContentScripts([{
+                    id, matches: [match], allFrames: true, persistAcrossSessions: true,
+                    js: ['cec-reminders.js'], css: ['cec-reminders.css']
+                }]);
+            }
+            await chrome.storage.local.set({ [`fillbars-cec-auto:${match}`]: true });
+            enable.hidden = true;
+            status.textContent = 'Автопроверка включена для этого сайта БАРС. Плашка появится при открытии списка пациентов.';
+        } catch {
+            status.textContent = 'Не удалось включить автопроверку. Повторите попытку.';
+        } finally {
+            enable.disabled = false;
+            check.disabled = false;
+        }
+    });
+}
 
+async function initClinicalHistoryControl() {
+    const control = document.getElementById('clinicalHistoryControl');
+    const button = document.getElementById('enableClinicalHistory');
+    const status = document.getElementById('clinicalHistoryStatus');
     try {
-        const patientData = await getPatientDataFromActiveBarsPage();
-        const medicalCardNumber = String(patientData.medicalCardNumber || '').trim();
-        if (!/^\d{6,}$/.test(medicalCardNumber)) {
-            setStatus('❌ Номер медицинской карты не найден. Запись в журнал не сохранена', '#f44336');
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) return;
+        const url = new URL(tab.url);
+        const match = `${url.protocol}//${url.hostname}/*`;
+        const target = { tabId: tab.id, allFrames: true };
+        if (await chrome.permissions.contains({ origins: [match] })) {
+            await chrome.scripting.executeScript({ target, files: ['clinical-history.js'] });
             return;
         }
-
-        const entry = {
-            id: generateId('journal'),
-            createdAt: new Date().toISOString(),
-            medicalCardNumber,
-            profileName,
-            medications: payload.medications,
-            procedures: payload.procedures,
-            analyses: payload.analyses
-        };
-
-        await addJournalEntry(entry);
-        await renderJournalPanel();
-        setStatus(`✅ Запись для карты № ${medicalCardNumber} сохранена в журнал`);
-    } catch (error) {
-        console.error('Не удалось получить номер медицинской карты из БАРС', error);
-        setStatus(`❌ Не удалось сохранить запись: ${error.message}`, '#f44336');
-    } finally {
-        button.disabled = false;
+        const frames = await chrome.scripting.executeScript({ target, func: () => !!document.querySelector(
+            '.hosp_history_new, .healing_emp, .pat_in_dep_healing_emp'
+        ) });
+        if (!frames.some(frame => frame.result === true)) return;
+        control.hidden = false;
+        button.addEventListener('click', async () => {
+            button.disabled = true;
+            try {
+                if (!await chrome.permissions.request({ origins: [match] })) {
+                    status.textContent = 'Для кнопки в истории болезни нужен доступ к этому сайту БАРС.';
+                    return;
+                }
+                await chrome.scripting.executeScript({ target, files: ['clinical-history.js'] });
+                status.textContent = 'Кнопка f появится в истории болезни, дневниках и поддерживаемых осмотрах.';
+                button.hidden = true;
+            } catch {
+                status.textContent = 'Откройте историю болезни и повторите попытку.';
+            } finally {
+                button.disabled = false;
+            }
+        });
+    } catch {
+        // The current tab may be unavailable to extensions.
     }
 }
 
-function buildPayloadFromJournalEntry(entry) {
-    return {
-        generatedAt: entry.createdAt,
-        profileName: entry.profileName,
-        patient: {
-            medicalCardNumber: entry.medicalCardNumber || '',
-            fullName: '',
-            birthDate: '',
-            appointmentDate: new Date(entry.createdAt || Date.now()).toISOString().slice(0, 10)
-        },
-        medications: normalizeMedications(entry.medications),
-        procedures: normalizeProcedures(entry.procedures),
-        analyses: Array.isArray(entry.analyses) ? entry.analyses : []
+async function initTemperatureOverlayControl() {
+    const checkbox = document.getElementById('temperatureOverlayEnabled');
+    const status = document.getElementById('temperatureOverlayStatus');
+    if (!checkbox || !status) return;
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) return;
+        const call = async (op, args = {}) => {
+            const response = await chrome.runtime.sendMessage({ type: 'fillbars-temperature', op, tabId: tab.id, ...args });
+            if (!response?.ok) throw new Error(response?.error || 'Нет ответа от «БАРСука».');
+            return response.result;
+        };
+        const { match, enabled, hasPath } = await call('overlay-settings');
+        let current = enabled;
+        checkbox.checked = current;
+        checkbox.disabled = !hasPath && !current;
+        status.textContent = hasPath ? 'Температура отображается в колонке «Сигнальная информация».'
+            : 'Сначала сохраните сетевую папку в настройках температурного листа.';
+        checkbox.addEventListener('change', async () => {
+            const next = checkbox.checked;
+            checkbox.disabled = true;
+            try {
+                if (next && !await chrome.permissions.request({ origins: [match] })) {
+                    throw new Error('Доступ к сайту БАРСа не предоставлен.');
+                }
+                current = (await call('set-overlay', { enabled: next })).enabled;
+                status.textContent = current ? 'Показ температуры включён.' : 'Показ температуры выключен.';
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                checkbox.checked = current;
+                checkbox.disabled = !hasPath && !current;
+            }
+        });
+    } catch (error) {
+        status.textContent = error.message;
+    }
+}
+
+async function initSemdCertificate(tabId) {
+    const box = document.getElementById('semdCertSettings');
+    const info = document.getElementById('semdCertInfo');
+    const list = document.getElementById('semdCertList');
+    const save = document.getElementById('semdCertSave');
+    box.hidden = false;
+    list.hidden = save.hidden = true;
+    info.textContent = 'Для выбора откройте один СЭМД в БАРС и снова зайдите в настройки.';
+    const readFrames = () => chrome.scripting.executeScript({
+        target: {tabId, allFrames:true}, world:'MAIN',
+        func: () => window.FillBARSSemd?.certificateSettings?.()
+    });
+    let available = (await readFrames()).filter(f => f.result);
+    for (let i = 0; i < 32 && available.length === 1; i++) {
+        const state = available[0].result;
+        if (!state.pending && state.choices?.length !== 0) break;
+        info.textContent = 'Жду загрузки сертификатов БАРС…';
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (box.hidden) return;
+        available = (await readFrames()).filter(f => f.result);
+    }
+    if (available.length !== 1 && info.textContent.startsWith('Жду'))
+        info.textContent = 'Откройте одну форму подписи и снова зайдите в настройки.';
+    if (available.length !== 1) return;
+    const {documentId, result} = available[0];
+    if (result.active) {
+        info.textContent = (result.enabled ? 'Быстрая подпись включена' : 'Сертификат запомнен') +
+            ' · …' + result.active.slice(-10) + '. Для смены отключите выбор в дневнике.';
+        return;
+    }
+    if (!result.choices?.length) {
+        info.textContent = 'БАРС не показал доступные сертификаты. Дождитесь загрузки формы и откройте настройки снова.';
+        return;
+    }
+    list.replaceChildren(new Option('Выберите сертификат', ''));
+    for (const {cert, label, until} of result.choices) {
+        const expiry = until ? ' до ' + new Date(until).toLocaleDateString('ru-RU') : '';
+        const option = new Option('…' + cert.slice(-10) + expiry + ' · ' + (label || 'КриптоПро'), cert);
+        option.title = cert;
+        list.add(option);
+    }
+    if (result.saved) list.value = result.saved;
+    else if (result.choices.length === 1) list.selectedIndex = 1;
+    list.disabled = false;
+    list.hidden = save.hidden = false;
+    save.disabled = !list.value;
+    list.onchange = () => { save.disabled = !list.value; };
+    save.textContent = result.type ? 'Включить до закрытия вкладки' : 'Запомнить только сертификат';
+    info.textContent = result.type
+        ? '«Подписать сразу» выберет этот сертификат в БАРС и подпишет один СЭМД этого типа без повторного просмотра.'
+        : (result.error || 'БАРС не подтвердил документ.') + ' Можно сохранить сертификат без включения быстрой подписи.';
+    save.onclick = async event => {
+        if (!event.isTrusted || !list.value) return;
+        const cert = list.value;
+        list.disabled = save.disabled = true;
+        try {
+            const target = { tabId, documentIds:[documentId] };
+            const [checked] = await chrome.scripting.executeScript({target, world:'MAIN',
+                args:[cert, result.type], func:(c,t) => window.FillBARSSemd?.certificateSettings(c,t)});
+            if (checked?.result?.cert !== cert || checked.result.type !== result.type) throw Error();
+            const [applied] = await chrome.scripting.executeScript({target, world:'MAIN',
+                args:[checked.result], func: async pref => {
+                    const api = window.FillBARSSemd;
+                    if (!api || (await api.preference())?.type) return;
+                    api.restore(pref, true);
+                    const active = await api.preference();
+                    if (active?.cert === pref.cert && active.type === pref.type)
+                        return {origin:location.origin, path:location.pathname};
+                }});
+            if (!applied?.result) throw Error();
+            await chrome.storage.session.set({['fillbars-semd-cert-' + tabId]: {...applied.result, cert, type:result.type}});
+            list.hidden = save.hidden = true;
+            info.textContent = result.type
+                ? 'Включено до закрытия вкладки · …' + cert.slice(-10) + '. Текущий документ подпишите вручную.'
+                : 'Сертификат …' + cert.slice(-10) + ' сохранён до закрытия вкладки. В дневнике нажмите «Включить быструю подпись», затем «Подписать сразу» у проверенного протокола.';
+        } catch {
+            info.textContent = 'Проверьте сертификат и состояние быстрой подписи в БАРС. Откройте настройки заново.';
+        }
     };
 }
 
-async function renderJournalPanel() {
-    const panel = document.getElementById('journalPanel');
-    const list = document.getElementById('journalList');
-    if (!panel || !list) {
-        return;
-    }
-
-    const entries = await getJournalEntries();
-    list.textContent = '';
-
-    if (entries.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'empty-state';
-        empty.textContent = 'Журнал пуст';
-        list.appendChild(empty);
-    }
-
-    for (const entry of entries) {
-        const row = document.createElement('div');
-        row.className = 'journal-row';
-
-        const info = document.createElement('div');
-        info.className = 'journal-row-info';
-        const dateText = new Date(entry.createdAt).toLocaleString('ru-RU');
-        info.textContent = `${dateText} · карта ${entry.medicalCardNumber || 'не указана'} · ${entry.profileName}`;
-
-        const openButton = document.createElement('button');
-        openButton.type = 'button';
-        openButton.className = 'small-btn';
-        openButton.textContent = 'Открыть лист';
-        openButton.addEventListener('click', () => openPrintPayload(buildPayloadFromJournalEntry(entry)));
-
-        const deleteButton = document.createElement('button');
-        deleteButton.type = 'button';
-        deleteButton.className = 'small-btn danger-mini';
-        deleteButton.textContent = 'Удалить';
-        deleteButton.addEventListener('click', async () => {
-            await deleteJournalEntry(entry.id);
-            renderJournalPanel();
+async function initPatientMetricsControls(history = false) {
+    const epicrisis = history === 'epicrisis';
+    const semd = history === 'semd';
+    const repeat = history === 'reminder';
+    const checkbox = document.getElementById(semd ? 'semdEnabled' : epicrisis ? 'epicrisisEnabled' : repeat ? 'labRepeatEnabled' : history ? 'historyMetricsEnabled' : 'patientMetricsEnabled');
+    const status = document.getElementById(semd ? 'semdStatus' : epicrisis ? 'epicrisisStatus' : repeat ? 'labRepeatStatus' : history ? 'historyMetricsStatus' : 'patientMetricsStatus');
+    const daysInput = (repeat || epicrisis) && document.getElementById(epicrisis ? 'epicrisisDays' : 'labRepeatDays');
+    let enabled = false;
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !/^https?:\/\//.test(tab.url || '')) return;
+        const url = new URL(tab.url);
+        const match = `${url.protocol}//${url.hostname}/*`;
+        const key = `fillbars-${semd ? 'semd' : epicrisis ? 'epicrisis-enabled' : repeat ? 'lab-repeat' : history ? 'history-metrics' : 'patient-metrics'}:${match}`;
+        const daysKey = `fillbars-${epicrisis ? 'epicrisis-days' : 'lab-repeat-days'}:${match}`;
+        const id = `${epicrisis ? 'cec' : 'patient-metrics'}-${Array.from(new TextEncoder().encode(match), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+        const files = epicrisis ? ['cec-reminders.js'] : ['patient-metrics-bridge.js'];
+        const target = { tabId: tab.id, allFrames: true };
+        const { [key]: saved } = await chrome.storage.local.get(key);
+        enabled = epicrisis && saved === undefined
+            ? (await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length > 0
+            : saved === true;
+        if (!enabled || (epicrisis && saved === undefined)) {
+            const frames = await chrome.scripting.executeScript({ target, args: [semd], func: diary => !!document.querySelector(diary
+                ? '[name="SYS_DATE_LABLE"], [name="Grid"] [name="PAT_LINK"]'
+                : '.healing_emp [cmptype="Grid"]:is([name="gridHealingDoctor"], [name="gridDutyDoctor"], [name="gridPatsInObservation"]), '
+                + '.pat_in_dep_healing_emp [cmptype="Grid"][name="GRID_HH"], .hosp_history_new'
+            ) });
+            if (!frames.some(frame => frame.result)) return;
+        }
+        const hint = semd
+            ? "Выберите сертификат ниже или запомните его в форме БАРС. С быстрой подписью в «СЭМД за день» можно подписать отмеченные протоколы по очереди. В отдельных вкладках подпись остаётся ручной."
+            : epicrisis
+            ? 'Флажок «Э» рядом с номером ИБ появляется только в дни, кратные выбранному числу. День поступления — первый. Написанные документы не проверяются. Настройка не отключает напоминания о КЭК.'
+            : repeat
+            ? 'Строка «Повторить анализы!» появится в колонке «Сигнальная информация», когда срок истечёт хотя бы для одного анализа. Даты проверяются отдельно; при наведении видно, какой анализ пора повторить. Если дата результата неизвестна, напоминание по нему не рассчитывается.'
+            : history
+            ? 'Показатели загрузятся автоматически при открытии истории болезни рядом с сигнальной информацией.'
+            : 'На вкладках «Лечащий врач», «Дежурный врач» и «Пациенты под наблюдением» под фамилиями появятся СКФ, гемоглобин, глюкоза, ИМТ, амилаза, общий билирубин, лейкоциты и общий белок.';
+        checkbox.checked = enabled;
+        checkbox.disabled = false;
+        status.textContent = hint;
+        if (semd && enabled) void initSemdCertificate(tab.id).catch(() => {});
+        if (repeat || epicrisis) {
+            const savedDays = (await chrome.storage.local.get(daysKey))[daysKey];
+            let days = Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 365 ? savedDays : epicrisis ? 10 : 7;
+            daysInput.value = days;
+            daysInput.disabled = false;
+            daysInput.addEventListener('change', async () => {
+                const value = Number(daysInput.value);
+                if (!Number.isInteger(value) || value < 1 || value > 365) {
+                    daysInput.value = days;
+                    status.textContent = 'Укажите целое число от 1 до 365 дней.';
+                    return;
+                }
+                try {
+                    await chrome.storage.local.set({ [daysKey]: value });
+                    days = value;
+                    status.textContent = hint;
+                } catch {
+                    daysInput.value = days;
+                    status.textContent = 'Не удалось сохранить срок. Повторите попытку.';
+                }
+            });
+        }
+        checkbox.addEventListener('change', async () => {
+            checkbox.disabled = true;
+            try {
+                if (checkbox.checked) {
+                    if (!await chrome.permissions.request({ origins: [match] })) {
+                        status.textContent = 'Для автоматической загрузки нужен доступ к сайту БАРС.';
+                        return;
+                    }
+                    if (!(await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length) {
+                        await chrome.scripting.registerContentScripts([{
+                            id, matches: [match], allFrames: true, persistAcrossSessions: true,
+                            js: files, ...(epicrisis ? { css: ['cec-reminders.css'] } : {})
+                        }]);
+                    }
+                    await chrome.storage.local.set({ [key]: true });
+                    enabled = true;
+                    try {
+                        if (epicrisis) await chrome.scripting.insertCSS({ target, files: ['cec-reminders.css'] });
+                        await chrome.scripting.executeScript({ target, files });
+                    } catch {
+                        status.textContent = 'Настройка включена. Обновите вкладку БАРС.';
+                        return;
+                    }
+                } else {
+                    if (epicrisis) await chrome.storage.local.set({ [key]: false });
+                    else await chrome.storage.local.remove(key);
+                    enabled = false;
+                }
+                status.textContent = hint;
+                if (semd) {
+                    document.getElementById('semdCertSettings').hidden = !enabled;
+                    if (enabled) void initSemdCertificate(tab.id).catch(() => {});
+                }
+            } catch {
+                status.textContent = 'Не удалось сохранить настройку. Повторите попытку.';
+            } finally {
+                checkbox.checked = enabled;
+                checkbox.disabled = false;
+            }
         });
-
-        row.append(info, openButton, deleteButton);
-        list.appendChild(row);
+    } catch {
+        status.textContent = 'Откройте «Лечащий врач (NEW)» в БАРС и заново откройте настройки «Барсука».';
     }
-
-    panel.classList.remove('hidden');
-}
-
-function closeJournalPanel() {
-    document.getElementById('journalPanel')?.classList.add('hidden');
 }
 
 async function readKidneyDataFromActiveBars(){
@@ -1829,7 +1730,7 @@ async function readKidneyDataFromActiveBars(){
     const execute=options=>new Promise((resolve,reject)=>chrome.scripting.executeScript(options,items=>{
         if(chrome.runtime.lastError)reject(new Error(chrome.runtime.lastError.message));else resolve(items||[]);
     }));
-    await execute({target:{tabId:tab.id,allFrames:true},world:'MAIN',files:['kidney-bars-adapter.js']});
+    await execute({target:{tabId:tab.id,allFrames:true},world:'MAIN',files:['diary-bars-adapter.js','kidney-bars-adapter.js']});
     const results=await execute({target:{tabId:tab.id,allFrames:true},world:'MAIN',func:()=>globalThis.FillBARSKidneyBars?.read()||{historyFound:false}});
     const matches=(results||[]).map(item=>item.result).filter(item=>item?.historyFound);
     if(matches.length!==1)throw new Error(matches.length?'Открыто несколько историй болезни. Оставьте одну активную историю.':'Откройте историю болезни пациента в БАРС.');
@@ -1874,7 +1775,10 @@ function renderKidneyResult(){
 
 async function refreshKidneyData(){
     const button=document.getElementById('refreshKidney'),source=document.getElementById('kidneySource');
+    const clinical = globalThis.FillBARSClinicalPopup;
+    if (button.disabled) return;
     button.disabled=true;
+    clinical?.setBusy(true);
     globalThis.FillBARSLabTrends.render(document.getElementById('labTrends'),null);
     for(const id of ['kidneySex','kidneyAge','kidneyWeight','kidneyHeight','kidneyCreatinine','kidneyHemoglobin','kidneyGlucose'])document.getElementById(id).value='';
     document.getElementById('kidneyUnit').value='мкмоль/л';
@@ -1887,6 +1791,7 @@ async function refreshKidneyData(){
         const kidney=globalThis.FillBARSKidney;
         document.getElementById('kidneySex').value=kidney.normalizeSex(data.sex);
         const age=kidney.ageAt(data.birthDate);
+        clinical?.setData(data, age);
         document.getElementById('kidneyAge').value=Number.isFinite(age)?String(age):'';
         document.getElementById('kidneyWeight').value=data.weight||'';
         document.getElementById('kidneyHeight').value=data.height||'';
@@ -1901,8 +1806,8 @@ async function refreshKidneyData(){
         source.textContent=pieces.concat(data.warnings||[]).join('. ');
         globalThis.FillBARSLabTrends.render(document.getElementById('labTrends'),data.labHistory,data.labHistoryRowCount);
         renderKidneyResult();
-    }catch(error){source.textContent=`Автозагрузка недоступна: ${error.message} Можно ввести проверенные данные вручную.`;document.getElementById('kidneyBrief').textContent='Проверьте данные';}
-    finally{button.disabled=false;}
+    }catch(error){source.textContent=`Автозагрузка недоступна: ${error.message} Можно ввести проверенные данные вручную.`;document.getElementById('kidneyBrief').textContent='Проверьте данные';clinical?.setData(null, undefined, source.textContent);}
+    finally{button.disabled=false;clinical?.setBusy(false);}
 }
 
 async function openMedicalTemplate(event) {
@@ -1914,21 +1819,12 @@ async function openMedicalTemplate(event) {
         else await openTransfusionProtocol();
         return;
     }
-    if (!['military', 'commission', 'palliative', 'cec', 'referral', 'histology', 'skt', 'oncology', 'tmk', 'operationConsent', 'anesthesiaConsent', 'colonoscopyConsent', 'bronchoscopyConsent', 'gastroscopyConsent', 'thrombolysisConsent', 'operationProtocol', 'workInjury315', 'workInjury316', 'epidemicInvestigation', 'centralCatheter'].includes(template)) return;
+    if (!['military', 'commission', 'palliative', 'cec', 'referral', 'histology', 'skt', 'oncology', 'oncologyDischarge', 'advancedOncology', 'tmk', 'operationConsent', 'anesthesiaConsent', 'colonoscopyConsent', 'bronchoscopyConsent', 'gastroscopyConsent', 'thrombolysisConsent', 'operationProtocol', 'workInjury315', 'workInjury316', 'epidemicInvestigation', 'centralCatheter'].includes(template)) return;
     select.disabled = true;
     setStatus('⏳ Получаю данные для бланка…', '#ff9800');
     try {
         const patient = getPatientPrintFields(await getPatientDataFromActiveBarsPage({ includeDetails: true }));
-        for (const oldKey of Object.keys(localStorage)) {
-            if (!oldKey.startsWith('fillbars-medical-')) continue;
-            try {
-                const age = Date.now() - Date.parse(JSON.parse(localStorage.getItem(oldKey)).generatedAt);
-                if (!Number.isFinite(age) || age > 600000) localStorage.removeItem(oldKey);
-            } catch (_) { localStorage.removeItem(oldKey); }
-        }
-        const key = `fillbars-medical-${generateId('document')}`;
-        localStorage.setItem(key, JSON.stringify({ patient, generatedAt: new Date().toISOString() }));
-        chrome.tabs.create({ url: chrome.runtime.getURL(`medical-forms.html?template=${template}&payload=${encodeURIComponent(key)}`) });
+        await FillBARSDocuments.open('fillbars-medical-', 'medical-forms.html?template=' + template + '&payload=', { patient });
         setStatus(patient.patientDataWarning || '✅ Бланк открыт. Проверьте данные перед печатью.');
     } catch (error) {
         setStatus(`❌ Не удалось открыть бланк: ${error.message}`, '#f44336');
@@ -2568,6 +2464,10 @@ async function readPatientDataFromBarsPage(options = {}) {
     }
     return {
         ...cardData,
+        // department-journal:start
+        barsOrigin: location.origin,
+        admissionId: historyForm ? getHistoryIdentity().split('|')[2] : '',
+        // department-journal:end
         diagnosis: getHistoryCaption('MKB_CLINIC_EXACT') || getHistoryCaption('MKB_DEP_EXACT')
             || getHistoryCaption('MKB_FINAL_EXACT') || getHistoryCaption('MKB_RECEIVE_EXACT')
             || getHistoryCaption('MKB_SEND_EXACT'),
@@ -3615,13 +3515,12 @@ function saveScenarioSettingsFromUi() {
     const slider = document.getElementById('assignmentStageSlider');
     const targetCabinetInput = document.getElementById('targetCabinetInput');
     const markUrgentCheckbox = document.getElementById('markUrgentCheckbox');
-    const journalEnabledCheckbox = document.getElementById('journalEnabledCheckbox');
     const journalRetentionInput = document.getElementById('journalRetentionDays');
     const settings = saveAssignmentSettings({
         assignmentStage: slider?.value === '1' ? ASSIGNMENT_STAGE_SCHEDULE : ASSIGNMENT_STAGE_ANALYSES,
         targetCabinet: targetCabinetInput?.value || '',
         markUrgent: markUrgentCheckbox?.checked === true,
-        journalEnabled: journalEnabledCheckbox?.checked !== false,
+        journalEnabled: getAssignmentSettings().journalEnabled,
         journalRetentionDays: journalRetentionInput?.value || DEFAULT_JOURNAL_RETENTION_DAYS
     });
 
@@ -3630,6 +3529,11 @@ function saveScenarioSettingsFromUi() {
 
 // Заполняем выпадающий список профилями
 document.addEventListener('DOMContentLoaded', async () => {
+    document.getElementById('openTemperature')?.addEventListener('click', async () => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const search = new URLSearchParams({ tab: String(tab?.id ?? '') });
+        await chrome.tabs.create({ url: chrome.runtime.getURL('temperature.html?' + search) });
+    });
     const loadedManifestVersion = globalThis.chrome?.runtime?.getManifest?.().version || '';
     const versionMismatch = !!loadedManifestVersion && loadedManifestVersion !== EXTENSION_VERSION;
     const versionElement = document.querySelector('.version');
@@ -3661,9 +3565,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderTemplateLibraryList();
     renderProfileManagerList();
     updateAssignmentStageUi();
-    document.getElementById('appointmentDate').value = new Date().toISOString().slice(0, 10);
+    document.getElementById('appointmentDate').value = FillBARSDocuments.localDate();
+    void FillBARSDocuments.cleanup().catch(() => {});
     cleanupOldJournalEntries().catch((error) => console.warn('Не удалось очистить журнал назначений', error));
 
+    if (!versionMismatch) {
+        initCECReminderControls();
+        void initClinicalHistoryControl();
+        void initTemperatureOverlayControl();
+        void initPatientMetricsControls();
+        void initPatientMetricsControls(true);
+        void initPatientMetricsControls('reminder');
+        void initPatientMetricsControls('semd');
+        void initPatientMetricsControls('epicrisis');
+    }
     document.getElementById('settingsToggle').addEventListener('click', openSettingsPanel);
     document.getElementById('closeSettings').addEventListener('click', closeSettingsPanel);
     document.getElementById('doctorSelect').addEventListener('change', (event) => {
@@ -3705,28 +3620,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('assignmentStageSlider').addEventListener('input', saveScenarioSettingsFromUi);
     document.getElementById('targetCabinetInput').addEventListener('input', saveScenarioSettingsFromUi);
     document.getElementById('markUrgentCheckbox').addEventListener('change', saveScenarioSettingsFromUi);
-    document.getElementById('journalEnabledCheckbox').addEventListener('change', saveScenarioSettingsFromUi);
     document.getElementById('journalRetentionDays').addEventListener('change', saveScenarioSettingsFromUi);
     document.getElementById('refreshKidney').addEventListener('click', refreshKidneyData);
+    globalThis.FillBARSClinicalPopup?.bindRefresh(refreshKidneyData);
+    document.getElementById('openClinicalTools').addEventListener('click', async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            const result = await chrome.runtime.sendMessage({ type: 'fillbars-open-clinical-tools' });
+            if (!result?.ok) throw new Error('clinical_tab_unavailable');
+        } catch {
+            setStatus('Не удалось открыть вкладку инструментов. Повторите попытку.', '#f44336');
+        } finally {
+            button.disabled = false;
+        }
+    });
     for(const id of ['kidneySex','kidneyAge','kidneyWeight','kidneyHeight','kidneyCreatinine','kidneyUnit','kidneyHemoglobin','kidneyGlucose']){
         document.getElementById(id).addEventListener('input',renderKidneyResult);
         document.getElementById(id).addEventListener('change',renderKidneyResult);
     }
     refreshKidneyData().catch(error=>{document.getElementById('kidneySource').textContent=`Не удалось получить данные: ${error.message}`;});
     document.getElementById('medicalTemplate').addEventListener('change', openMedicalTemplate);
-    document.getElementById('saveJournalEntry')?.addEventListener('click', () => {
-        saveSelectedProfileToJournal().catch((error) => {
-            console.error('Не удалось сохранить журнал назначений', error);
-            setStatus('❌ Не удалось сохранить журнал', '#f44336');
-        });
-    });
-    document.getElementById('openJournal')?.addEventListener('click', () => {
-        renderJournalPanel().catch((error) => {
-            console.error('Не удалось открыть журнал назначений', error);
-            setStatus('❌ Не удалось открыть журнал', '#f44336');
-        });
-    });
-    document.getElementById('closeJournal').addEventListener('click', closeJournalPanel);
     document.getElementById('openDiagnostics').addEventListener('click', () => {
         renderDiagnosticPanel().catch((error) => {
             console.error('Не удалось открыть диагностический журнал', error);
@@ -3761,7 +3675,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
         await clearJournal();
-        renderJournalPanel();
         setStatus('✅ Журнал очищен');
     });
     document.getElementById('exportConfig').addEventListener('click', exportConfigFile);

@@ -24,7 +24,7 @@ const bloodRequestHtml = read('blood-request.html');
 const bloodRequestJs = read('blood-request.js');
 const version = manifest.version;
 
-assert(version === '5.2.43', `unexpected manifest version: ${version}`);
+assert(version === require('../package.json').version, `unexpected manifest version: ${version}`);
 assert(popup.includes(`const EXTENSION_VERSION = '${version}'`), 'popup version is not synchronized');
 assert(popup.includes('loadedManifestVersion !== EXTENSION_VERSION')
     && popup.includes('Загружена смешанная версия')
@@ -100,8 +100,8 @@ assert(popup.includes('openTransfusionProtocol')
     && transfusionJs.includes("setValue('transfusionDoctor', patient.doctorName)")
     && transfusionHtml.includes('id="exportWordButton"')
     && transfusionHtml.includes('id="exportExcelButton"')
-    && transfusionHtml.includes('office-templates.js?v=5.2.43')
-    && transfusionHtml.includes('office-export.js?v=5.2.43')
+    && transfusionHtml.includes('office-templates.js?v=' + version)
+    && transfusionHtml.includes('office-export.js?v=' + version)
     && transfusionJs.includes('buildExportValues')
     && transfusionJs.includes('downloadDocx')
     && transfusionJs.includes('downloadXlsx')
@@ -121,7 +121,7 @@ assert(popupHtml.includes('id="refreshKidney"')
     && popupHtml.includes('value="bloodRequest"')
     && popupHtml.includes('value="transfusionProtocol"')
     && popup.includes('readKidneyDataFromActiveBars')
-    && popup.includes("files:['kidney-bars-adapter.js']")
+    && popup.includes("files:['diary-bars-adapter.js','kidney-bars-adapter.js']")
     && popup.includes("if(template==='printSheet')await openPrintSheetForSelectedProfile()")
     && popup.includes("else if(template==='bloodRequest')await openBloodRequest()")
     && popup.includes('else await openTransfusionProtocol()')

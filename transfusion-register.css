@@ -1,0 +1,35 @@
+.register-open > :not(#register) { display:none !important; }
+.register-actions, .register-heading { display:flex; align-items:center; flex-wrap:wrap; gap:16px; }
+.register-actions { position:sticky; top:0; z-index:3; background:#263746; color:white; padding:10px 4%; font:16px Arial,sans-serif; }
+.register-actions strong, .register-heading b { flex:1; }
+.register-actions button { padding:9px 16px; border:0; border-radius:5px; background:white; color:#203746; cursor:pointer; font-weight:bold; }
+#printRegister { background:#08766d; color:white; }
+#printRegister:disabled { opacity:.5; cursor:default; }
+.register-editor { max-width:1300px; margin:16px auto; padding:16px; background:white; color:#183448; font:14px/1.35 Arial,sans-serif; }
+.register-editor input:not([type=checkbox]), .register-editor select { width:100%; min-width:0; padding:6px; border:1px solid #9aafbd; border-radius:4px; background:white; color:#112531; font:14px Arial,sans-serif; }
+.register-row { display:grid; grid-template-columns:2fr .8fr 1.15fr 1.6fr 1.6fr 1fr; gap:10px; align-items:end; border-top:1px solid #ccd8df; padding:8px 0; }
+.register-row label { min-width:0; font-size:13px; overflow-wrap:anywhere; }
+.register-row label:first-child { align-self:center; font-weight:bold; }
+#registerStatus { margin:6px 0 0; color:#924708; }
+#registerPages { overflow:auto; }
+#registerPages article { width:297mm; min-height:210mm; margin:0 auto 15px; padding:8mm 12mm; background:white; color:black; font:10pt/1.1 'Times New Roman',serif; }
+.register-title { text-align:center; font:bold 10pt/1.15 'Courier New',monospace; white-space:pre-line; }
+.register-info { display:flex; flex-wrap:wrap; justify-content:space-between; gap:1mm 3mm; margin:3mm 0; }
+.register-info b { font-weight:normal; text-decoration:underline; }
+#registerPages table { width:100%; border-collapse:collapse; table-layout:fixed; }
+#registerPages th, #registerPages td { border:.25mm solid black; text-align:center; padding:.45mm; font-weight:normal; white-space:pre-line; overflow-wrap:anywhere; }
+#registerPages th { vertical-align:top; font-size:10pt; padding:1mm .4mm; }
+#registerPages th[rowspan] { height:36mm; }
+#registerPages thead tr:first-child th[colspan] { height:8mm; }
+#registerPages td { height:9mm; font-size:9.5pt; }
+#registerPages td:first-child { font-size:9pt; }
+#registerPages tr { break-inside:avoid; }
+@media screen and (max-width:950px) { .register-row { grid-template-columns:2fr 1fr 1.3fr; } }
+@page register { size:A4 landscape; margin:8mm 12mm; }
+@media print {
+    .register-open, #registerPages article { page:register; }
+    .register-actions, .register-editor { display:none !important; }
+    #registerPages { overflow:visible; }
+    #registerPages article { width:auto; min-height:0; padding:0; margin:0; }
+    #registerPages article + article { break-before:page; }
+}

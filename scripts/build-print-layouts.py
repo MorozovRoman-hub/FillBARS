@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from zipfile import ZipFile
 
-from lxml import etree
+from lxml import etree, html as html_parser
 
 ROOT = Path(__file__).resolve().parents[1]
 REFS = ROOT / 'tests' / 'artifacts' / 'new-form-refs-518'
@@ -62,6 +62,92 @@ def embed_images(html, stem):
     return pattern.sub(replacement, html)
 
 
+def reflow_operation_consent(html):
+    """Reflow the source's typewriter lines into full-width A4 paragraphs."""
+    document = html_parser.fromstring(html)
+    section = document.xpath('//div[@class="WordSection1"]')[0]
+    lines = section.findall('pre')
+    assert len(lines) == 131
+    assert 'ПРИМЕЧАНИЕ' in lines[88].text_content()
+    for child in list(section):
+        section.remove(child)
+
+    def paragraph(parent, start, end=None, css=''):
+        p = etree.SubElement(parent, 'p', {'class': css})
+        for index in range(start, (end if end is not None else start) + 1):
+            line = lines[index]
+            # Keep all text and editable spans; remove only typewriter layout.
+            fragment = html_parser.fromstring(etree.tostring(line, encoding='unicode'))
+            for node in fragment.iter():
+                if node.text:
+                    node.text = re.sub(r'\s+', ' ', node.text.replace('│', ''))
+                if node.tail:
+                    node.tail = re.sub(r'\s+', ' ', node.tail.replace('│', ''))
+            wrapper = etree.SubElement(p, 'span')
+            wrapper.text = fragment.text
+            for child in list(fragment):
+                wrapper.append(child)
+            wrapper.tail = ' '
+        return p
+
+    def writing_line(parent):
+        etree.SubElement(parent, 'p', {'class': 'writing-line'})
+
+    def signatures(start):
+        block = etree.SubElement(section, 'div', {'class': 'signatures'})
+        paragraph(block, start, start + 1)
+        paragraph(block, start + 3)
+        paragraph(block, start + 4)
+        paragraph(block, start + 5, css='hint')
+
+    paragraph(section, 0, css='center')
+    paragraph(section, 1, css='center')
+    paragraph(section, 4, 6, 'consent-title')
+    paragraph(section, 8)
+    paragraph(section, 9, css='hint')
+    paragraph(section, 10)
+    writing_line(section)
+    representative = etree.SubElement(section, 'div', {'class': 'representative'})
+    paragraph(representative, 14, 15)
+    paragraph(representative, 16)
+    paragraph(representative, 17, 19)
+    paragraph(representative, 20, 21, 'hint')
+    paragraph(section, 24, 25)
+    paragraph(section, 26, css='hint')
+    writing_line(section)
+    paragraph(section, 28)
+    paragraph(section, 29)
+    writing_line(section)
+    writing_line(section)
+    paragraph(section, 32, css='hint')
+    paragraph(section, 33, 36)
+    for start, end in [(37,40),(41,45),(46,49),(50,62),(63,65),(66,69),(70,73),(74,76)]:
+        paragraph(section, start, end)
+    writing_line(section)
+    writing_line(section)
+    signatures(81)
+    paragraph(section, 88, css='notes-title')
+    for start, end in [(89,97),(98,103),(104,110)]:
+        paragraph(section, start, end)
+    paragraph(section, 112)
+    additional = etree.SubElement(section, 'p', {'class': 'additional-information'})
+    additional.text = '{{additionalInformation}}'
+    for _ in range(2):
+        writing_line(section)
+    signatures(118)
+    paragraph(section, 125)
+    for index in range(126,129):
+        paragraph(section, index)
+    paragraph(section, 130)
+    # The source's dashes are an ASCII signature-box decoration, not wording.
+    for node in section.iter():
+        if node.text:
+            node.text = node.text.replace('----', '')
+        if node.tail:
+            node.tail = node.tail.replace('----', '')
+    return etree.tostring(document, encoding='unicode', method='html')
+
+
 def clean_word_html(kind, template):
     path = REFS / f'blank-{kind}.html'
     html = path.read_bytes().decode('cp1251')
@@ -79,6 +165,8 @@ def clean_word_html(kind, template):
     references = re.findall(r'\b(?:src|href)\s*=\s*[\'\"]([^\'\"]+)[\'\"]', html, re.I)
     assert all(reference.startswith('data:') for reference in references), (kind, references)
     html = re.sub(r'charset=windows-1251', 'charset=utf-8', html, flags=re.I)
+    if kind == 'operationConsent':
+        html = reflow_operation_consent(html)
     fields = set(template['fields'])
     seen = set(re.findall(r'\{\{(\w+)\}\}', html))
     assert seen == fields, (kind, sorted(seen ^ fields))
@@ -86,11 +174,7 @@ def clean_word_html(kind, template):
     margins = page_margins(template)
     browser_margins = dict(margins)
     if kind == 'operationConsent':
-        # Word positions the opening block in its header space, while its HTML
-        # export turns that space into a normal paragraph; remove the duplicate
-        # top/right inset for Chromium's print engine.
-        browser_margins['top'] = 0
-        browser_margins['right'] = 0
+        browser_margins = dict.fromkeys(browser_margins, 15)
     if kind == 'operationProtocol':
         # The source is just over one sheet in Chromium. Keep a comfortable
         # outer margin and scale the complete Word table uniformly instead of
@@ -115,12 +199,24 @@ def clean_word_html(kind, template):
         'background:white;box-shadow:0 3px 15px #0002}}'
         '@media print{div.WordSection1{width:auto;min-height:0;margin:0;padding:0;box-shadow:none}'
         'img{-webkit-print-color-adjust:exact;print-color-adjust:exact}}'
+        + ('@page WordSection1{size:A4;margin:'+padding+'}'
+           'div.WordSection1{font:11pt/1.1 "Times New Roman",serif;overflow-wrap:anywhere}'
+           'div.WordSection1 p{margin:0 0 3pt;text-align:justify}'
+           'div.WordSection1 .center,div.WordSection1 .hint{text-align:center}'
+           'div.WordSection1 .hint{font-size:10pt;margin-bottom:6pt}'
+           'div.WordSection1 .consent-title{text-align:center;font-weight:bold;margin:12pt 0}'
+           'div.WordSection1 .representative{border:1px solid;padding:6pt;margin:8pt 0}'
+           'div.WordSection1 .writing-line{height:12pt;border-bottom:1px solid;margin-bottom:3pt}'
+           'div.WordSection1 .signatures{break-inside:avoid;margin:12pt 0}'
+           'div.WordSection1 .notes-title{break-after:avoid;font-weight:bold;margin-top:12pt}'
+           if kind == 'operationConsent' else '')
         + ('@media print{div.WordSection1{zoom:.95;width:105.263158%;margin-left:4mm}'
            'table.MsoNormalTable{transform:translateX(6mm)}'
            'table.MsoNormalTable:first-of-type{width:624px!important}}' if kind == 'operationProtocol' else '')
         +
         '[data-fillbars-field]{font-weight:700}'
         '[data-fillbars-field="operationDescription"]{font-weight:normal;white-space:pre-wrap}'
+        '[data-fillbars-field="additionalInformation"]{font-weight:normal;white-space:pre-wrap}'
         + '</style>'
     )
     html = html.replace('</head>', extra+'</head>', 1)

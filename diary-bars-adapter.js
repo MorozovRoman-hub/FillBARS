@@ -1,11 +1,28 @@
 (function (global) {
     'use strict';
-    const VERSION = '1.2.0';
+    const VERSION = '1.2.6';
     if (global.FillBARSCardAdapter?.version === VERSION) return;
     const FIELD_NAMES = ['VISIT_DATE', 'VISIT_TIME', 'TEMPERATURE', 'AD', 'THSS', 'THD', 'S_DNEVNIK', 'STAC_PLAN', 'RECOMEND_CONS'];
+    const EXAM_NOTE = 'OBOSN_DIAG_763'; // BARS «Обоснование основного диагноза».
     const EDITOR = '[cmptype="Form"][formname="UniversalTemplate/UniversalTemplate"]';
+    const CLINICAL_SERVICES = new Set([
+        'дневник врача',
+        'дневник дежурного врача',
+        'осмотр лечащим врачом',
+        'осмотр врачом-специалистом',
+        'осмотр заведующим отделением',
+        'осмотр лечащим врачом совместно с врачом-специалистом',
+        'осмотр лечащим врачом совместно с заведующим отделением'
+    ]);
     const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
     const compact = value => normalize(value).toLowerCase().replace(/[^а-яёa-z0-9]/g, '');
+    function supportsClinicalService(value) {
+        const name = value.replace(/[‐‑–]/g, '-').toLowerCase();
+        if (CLINICAL_SERVICES.has(name)) return true;
+        const [first, ...others] = name.split(/\s*,\s*/);
+        return first.startsWith('осмотр ') && CLINICAL_SERVICES.has(first) && others.length > 0
+            && others.every(role => CLINICAL_SERVICES.has(role.startsWith('осмотр ') ? role : `осмотр ${role}`));
+    }
     class AdapterError extends Error {
         constructor(code, message) { super(message); this.code = code; }
     }
@@ -95,15 +112,16 @@
         function editor(optional = false) {
             return unique(all(document, EDITOR).filter(visible), 'editor_count', 'Нужно одно окно дневника. Закройте лишние окна приёмов.', optional);
         }
+        function diaryField(form, name, reading = false, optional = false) {
+            const control = unique(all(form, '[template_field="' + name + '"]'), 'field_structure', 'Структура дневника изменилась: не найдено единственное поле ' + name + '.', optional);
+            if (!control) return null;
+            const selector = ['S_DNEVNIK', 'STAC_PLAN', 'RECOMEND_CONS', EXAM_NOTE].includes(name) ? 'textarea' : 'input:not([type="hidden"])';
+            const input = unique(control.matches(selector) ? [control] : all(control, selector), 'field_structure', 'Неоднозначное поле ' + name + '.');
+            if (!reading && (input.disabled || input.readOnly)) fail('readonly', 'Поле ' + name + ' недоступно для изменения.');
+            return { control, input };
+        }
         function fieldMap(form, reading = false) {
-            const entries = FIELD_NAMES.map(name => {
-                const control = unique(all(form, '[template_field="' + name + '"]'), 'field_structure', 'Структура дневника изменилась: не найдено единственное поле ' + name + '.');
-                const selector = ['S_DNEVNIK', 'STAC_PLAN', 'RECOMEND_CONS'].includes(name) ? 'textarea' : 'input:not([type="hidden"])';
-                const input = unique(control.matches(selector) ? [control] : all(control, selector), 'field_structure', 'Неоднозначное поле ' + name + '.');
-                if (!reading && (input.disabled || input.readOnly)) fail('readonly', 'Поле ' + name + ' недоступно для изменения.');
-                return [name, { control, input }];
-            });
-            return Object.fromEntries(entries);
+            return Object.fromEntries(FIELD_NAMES.map(name => [name, diaryField(form, name, reading)]));
         }
         function windowRoot(form) {
             return form.closest('.window') || form.closest('[role="dialog"]') || form.parentElement;
@@ -142,12 +160,20 @@
                 fields: FIELD_NAMES.filter(name => form.querySelector('[template_field="' + name + '"]')).length
             } };
         }
-        function assertEditor(form, context, mustBeNew, reading = false) {
+        function assertEditorIdentity(form, context, mustBeNew, { forClinicalTools = false } = {}) {
             const facts = editorFacts(form, context);
             if (mustBeNew && /Редактирование\s+при[её]ма/i.test(facts.heading)) fail('existing_editor', 'Открыт редактор существующего приёма. Для заполнения нужен новый дневник.');
             if (!facts.summary.serviceReady || !facts.summary.headingReady || !facts.summary.caseReady) fail('editor_loading', 'БАРС ещё не загрузил услугу, пациента или историю болезни.');
-            if (!facts.summary.serviceMatches) fail('wrong_service', 'В открытом приёме указана другая услуга. Автоматически заполняется только «Дневник врача».');
+            const supportedService = forClinicalTools
+                ? supportsClinicalService(facts.serviceValue)
+                : facts.summary.serviceMatches;
+            if (!supportedService) fail('wrong_service', forClinicalTools
+                ? 'Открытый приём не подходит для вставки заключения. Откройте дневник врача или поддерживаемый осмотр.'
+                : 'В открытом приёме указана другая услуга. Автоматически заполняется только «Дневник врача».');
             if (!facts.summary.nameMatches || !facts.summary.historyMatches) fail('editor_patient', !facts.summary.nameMatches ? 'ФИО в заголовке приёма не совпадает с карточкой. Поля не сохранены.' : 'История болезни в выбранном случае приёма не совпадает с карточкой. Поля не сохранены.');
+        }
+        function assertEditor(form, context, mustBeNew, reading = false) {
+            assertEditorIdentity(form, context, mustBeNew);
             return fieldMap(form, reading);
         }
         async function readyEditor(context, mustBeNew, expectedForm = null, reading = false) {
@@ -251,24 +277,35 @@
         function readFields(form, reading = false) {
             return Object.fromEntries(Object.entries(fieldMap(form, reading)).map(([name, entry]) => [name, entry.input.value.replace(/\r\n/g, '\n')]));
         }
+        function readOpenVitals(context) {
+            if (!context?.fullName || !context.history) return null;
+            const form = editor(true);
+            if (!form || form.getAttribute('aria-busy') === 'true') return null;
+            const runtime = pageFor(form);
+            if (runtime?.form?.requestsCount > 0 || runtime?.requestsCount > 0) return null;
+            assertEditorIdentity(form, context, false, { forClinicalTools: true });
+            return Object.fromEntries(['VISIT_DATE', 'VISIT_TIME', 'TEMPERATURE', 'AD', 'THD', 'THSS']
+                .map(name => [name, diaryField(form, name, true, true)?.input.value ?? '']));
+        }
         function sameFields(actual, expected) {
             return FIELD_NAMES.every(name => actual[name] === String(expected[name]).replace(/\r\n/g, '\n'));
+        }
+        function setField(page, { control, input }, value) {
+            if (typeof page?.setValue === 'function') page.setValue(control.getAttribute('name'), value);
+            if (input.value !== value) {
+                const prototype = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(prototype, 'value').set.call(input, value);
+            }
+            input.dispatchEvent(new window.Event('input', { bubbles: true }));
+            input.dispatchEvent(new window.Event('change', { bubbles: true }));
+            input.dispatchEvent(new window.FocusEvent('blur', { bubbles: true }));
         }
         function setFields(form, values) {
             const map = fieldMap(form);
             const page = pageFor(form);
             inPage(page, () => {
                 for (const name of FIELD_NAMES) {
-                    const { control, input } = map[name];
-                    const value = String(values[name]);
-                    if (typeof page?.setValue === 'function') page.setValue(control.getAttribute('name'), value);
-                    if (input.value !== value) {
-                        const prototype = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                        Object.getOwnPropertyDescriptor(prototype, 'value').set.call(input, value);
-                    }
-                    input.dispatchEvent(new window.Event('input', { bubbles: true }));
-                    input.dispatchEvent(new window.Event('change', { bubbles: true }));
-                    input.dispatchEvent(new window.FocusEvent('blur', { bubbles: true }));
+                    setField(page, map[name], String(values[name]));
                 }
             });
             if (!sameFields(readFields(form), values)) fail('fill_mismatch', 'БАРС изменил или не принял часть значений. Проверьте открытый приём; он не сохранён.');
@@ -297,6 +334,35 @@
         let prepared = null;
         let busy = false;
         let activeRun = null;
+        async function appendClinicalNote(text, context) {
+            if (typeof text !== 'string' || !text.trim()) fail('empty_note', 'Нет результата для вставки.');
+            const form = editor(true);
+            if (!form) fail('no_editor', 'Откройте дневник врача или осмотр в исходной истории болезни БАРС.');
+            if (prepared?.form === form) fail('prepared_editor', 'В открытом дневнике есть подготовленная автозапись. Завершите её обработку перед вставкой.');
+            const page = pageFor(form);
+            if (form.getAttribute('aria-busy') === 'true' || page?.form?.requestsCount > 0 || page?.requestsCount > 0) {
+                fail('editor_loading', 'Дождитесь загрузки открытого дневника и повторите вставку.');
+            }
+            if (!compact(context?.fullName) || !compact(context?.history)) fail('patient_identity', 'Не удалось проверить пациента и номер истории открытого дневника.');
+            assertEditorIdentity(form, context, false, { forClinicalTools: true });
+            const field = diaryField(form, 'S_DNEVNIK', false, true) || diaryField(form, EXAM_NOTE);
+            const previous = field.input.value;
+            const note = text.replace(/\r\n?/g, '\n').trim();
+            if (('\n\n' + previous.trimEnd() + '\n\n').includes('\n\n' + note + '\n\n')) {
+                return { alreadyPresent: true };
+            }
+            const separator = !previous || previous.endsWith('\n\n') ? '' : previous.endsWith('\n') ? '\n' : '\n\n';
+            const value = previous + separator + note;
+            if (field.input.maxLength >= 0 && value.length > field.input.maxLength) {
+                fail('note_limit', 'В открытом дневнике не хватает места для результата.');
+            }
+            inPage(page, () => setField(page, field, value));
+            await pause();
+            if (!field.input.isConnected || field.input.value !== value) {
+                fail('note_verify', 'БАРС не подтвердил вставку. Проверьте текст в открытом дневнике.');
+            }
+            return { inserted: true };
+        }
         async function rereadSaved(saved, item) {
             let form = null;
             checkContext(item.context);
@@ -429,6 +495,7 @@
                 else if (request.action === 'probeService') { const opened = await openServicePicker(checkContext(request.context)); result = { serviceFound: !!opened.selection, directEditor: !!opened.form }; }
                 else if (request.action === 'prepare') result = await prepare(request);
                 else if (request.action === 'save') result = await save(request);
+                else if (request.action === 'appendClinicalNote') result = await appendClinicalNote(request.text, request.context);
                 else if (request.action === 'release') {
                     if (prepared?.attempted && request.checkedInBars !== true) fail('save_uncertain', 'Сначала проверьте результат сохранения вручную.');
                     prepared = null; activeRun = null; result = { released: true };
@@ -439,7 +506,7 @@
                 return { ok: false, code: error.code || 'adapter_error', message: error instanceof AdapterError ? error.message : 'Не удалось выполнить действие в БАРС. Проверьте открытое окно; повторное сохранение не выполнялось.', trace };
             } finally { busy = false; }
         }
-        return { execute, probe, fieldMap, patientContext, readFields, sameFields };
+        return { execute, probe, fieldMap, patientContext, readFields, readOpenVitals, sameFields };
     }
     const api = { version: VERSION, create, FIELD_NAMES };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

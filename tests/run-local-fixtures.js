@@ -5,6 +5,7 @@ const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 
 const fixtureNames = [
+    'semd-fixture.html',
     'dform-runtime-fixture.html',
     'research-order-fixture.html',
     'schedule-fixture.html',
@@ -26,7 +27,7 @@ const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fillbars-fixtures-'));
 
 try {
     for (const fixtureName of fixtureNames) {
-        const fixtureUrl = pathToFileURL(path.join(__dirname, fixtureName)).href;
+        const fixtureUrl = pathToFileURL(path.join(__dirname, fixtureName)).href + '?version=' + encodeURIComponent(require('../manifest.json').version);
         const result = spawnSync(executablePath, [
             '--headless=new',
             '--disable-gpu',

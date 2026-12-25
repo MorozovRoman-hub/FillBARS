@@ -1,7 +1,8 @@
 """Package patient-free editable consent DOCX forms converted from user-supplied files.
 
-Only demographic slots are changed. Clinical choices, declarations, dates of signing,
-signatures, and the source legal language are deliberately left untouched.
+Demographic slots and the manual additional-information section are editable.
+Clinical choices, declarations, dates of signing, signatures, and the source legal
+language are deliberately left untouched.
 """
 import base64
 import hashlib
@@ -45,6 +46,9 @@ def build_one(name, substitutions):
     for item in root.xpath('//w:del|//w:commentRangeStart|//w:commentRangeEnd|//w:commentReference', namespaces=NS):
         item.getparent().remove(item)
     if name == 'operation':
+        for margin in root.xpath('//w:sectPr/w:pgMar', namespaces=NS):
+            for side in ('top', 'right', 'bottom', 'left'):
+                margin.set('{'+NS['w']+'}'+side, str(round(15 * 1440 / 25.4)))
         # Conversion left a trailing empty paragraph that becomes a blank third page
         # once demographic text occupies the original writing lines.
         tail = paragraphs[-1]
@@ -64,6 +68,8 @@ def build_one(name, substitutions):
         'extension': 'docx',
         'entries': [{'name': item, 'data': base64.b64encode(data).decode('ascii')} for item, data in parts.items()],
         'fields': fields, 'preview': module.preview(root), 'checkboxes': {},
+        **({'multilineFields': ['additionalInformation'], 'manualFields': ['additionalInformation'],
+            'labels': {'additionalInformation': 'Дополнительная информация'}} if name == 'operation' else {}),
     }, source_hash
 
 
@@ -74,6 +80,7 @@ def main():
             (11, 'года рождения', '{{birthYear}} года рождения, проживающий(ая) по адресу: {{registeredAddress}}'),
             (26, '____', '{{department}}'),
             (30, 'операции:', 'операции: {{operationName}}'),
+            (114, '____', '{{additionalInformation}}'),
         ]),
         'anesthesiaConsent': ('anesthesia', [
             (5, 'Я ', 'Я {{fullName}}'),
